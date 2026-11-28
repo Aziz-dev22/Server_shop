@@ -969,7 +969,7 @@ async def ips_page(request: Request):
             assigned_server = server_by_id.get(str(assignee_id)) if assignee_id is not None and item.get("assignee_type") == "server" else None
             local = (local_by_remote.get((int(provider_id), str(assignee_id))) or local_by_remote_id.get(str(assignee_id))) if assignee_id is not None else None
             manual_owner = manual_owners.get((int(provider_id), str(ip_id))) if ip_id is not None else None
-            owner_id = local[3] if local and local[3] is not None else manual_owner
+            owner_id = manual_owner if manual_owner is not None else (local[3] if local and local[3] is not None else None)
             owner_label = f'{owner_id} · {esc(users.get(str(owner_id), ""))}' if owner_id is not None else "بدون مالک"
             server_label = f'{esc(assigned_server.get("name") or "سرور")} · #{esc(str(assignee_id))}' if assigned_server else (f'سرور #{esc(str(assignee_id))}' if assignee_id else "آزاد؛ متصل به سروری نیست")
             status_label = "متصل به سرور" if assignee_id else "آزاد"
@@ -1072,8 +1072,9 @@ async def ips_action(request: Request, provider_id: int, ip_id: int, action: str
             if assigned_server_id:
                 async with aiosqlite.connect(DB_PATH) as db:
                     owner = await (await db.execute("SELECT user_id FROM servers WHERE provider_id=? AND hetzner_id=? AND provider_type='hetzner' LIMIT 1", (provider_id, int(assigned_server_id)))).fetchone()
-                    if owner and owner[0] is not None:
-                        await db.execute("INSERT INTO ip_ownership(provider_id,ip_id,user_id,updated_at) VALUES(?,?,?,?) ON CONFLICT(provider_id,ip_id) DO UPDATE SET user_id=excluded.user_id,updated_at=excluded.updated_at", (provider_id, ip_id, owner[0], datetime.utcnow().isoformat()))
+                    existing_owner = await (await db.execute("SELECT user_id FROM ip_ownership WHERE provider_id=? AND ip_id=?", (provider_id, ip_id))).fetchone()
+                    if not existing_owner and owner and owner[0] is not None:
+                        await db.execute("INSERT INTO ip_ownership(provider_id,ip_id,user_id,updated_at) VALUES(?,?,?,?)", (provider_id, ip_id, owner[0], datetime.utcnow().isoformat()))
                         await db.commit()
             await api.unassign_primary_ip(ip_id)
         elif action == "delete":
