@@ -5521,10 +5521,11 @@ async def adm_direct_type(call: CallbackQuery, state: FSMContext):
 async def adm_direct_image(call: CallbackQuery, state: FSMContext):
     if not is_admin(call.from_user.id):
         return
-    await state.update_data(image=call.data.replace("adimg_", ""))
+    await state.update_data(image=call.data.replace("adimg_", ""), ipv6_enabled=False)
     data = await state.get_data()
     kb = InlineKeyboardMarkup(
         inline_keyboard=[
+            [InlineKeyboardButton(text="🌐 IPv6: خاموش", callback_data="ad_toggle_ipv6")],
             [InlineKeyboardButton(text="✅ ساخت سرور", callback_data="adconfirm")],
             [InlineKeyboardButton(text="🔙 بازگشت", callback_data="adm_back")],
         ]
@@ -5535,6 +5536,22 @@ async def adm_direct_image(call: CallbackQuery, state: FSMContext):
         reply_markup=kb,
     )
     await call.answer()
+
+
+@router.callback_query(AdminDirect.confirm, F.data == "ad_toggle_ipv6")
+async def adm_direct_toggle_ipv6(call: CallbackQuery, state: FSMContext):
+    if not is_admin(call.from_user.id):
+        return
+    data = await state.get_data()
+    enabled = not bool(data.get("ipv6_enabled", False))
+    await state.update_data(ipv6_enabled=enabled)
+    kb = InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text=f"🌐 IPv6: {'روشن' if enabled else 'خاموش'}", callback_data="ad_toggle_ipv6")],
+        [InlineKeyboardButton(text="✅ ساخت سرور", callback_data="adconfirm")],
+        [InlineKeyboardButton(text="🔙 بازگشت", callback_data="adm_back")],
+    ])
+    await call.message.edit_reply_markup(reply_markup=kb)
+    await call.answer("تنظیم IPv6 به‌روزرسانی شد.")
 
 
 @router.callback_query(AdminDirect.confirm, F.data == "adconfirm")
