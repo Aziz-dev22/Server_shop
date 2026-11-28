@@ -940,10 +940,14 @@ async def ips_page(request: Request):
         ip_items = {}
         for item in primary_ips:
             address = item.get("ip") or item.get("ip_address") or ""
+            loc_data = item.get("datacenter") or item.get("location") or {}
+            loc_name = loc_data.get("name") if isinstance(loc_data, dict) else loc_data
             if address:
-                ip_items[str(address)] = {"address": address, "type": item.get("type") or ("ipv6" if ":" in address else "ipv4"), "id": item.get("id"), "name": item.get("name") or "", "assignee_id": item.get("assignee_id"), "assignee_type": item.get("assignee_type"), "location": (item.get("datacenter") or {}).get("name") or (item.get("location") or {}).get("name") or "—", "primary": True}
+                ip_items[str(address)] = {"address": address, "type": item.get("type") or ("ipv6" if ":" in address else "ipv4"), "id": item.get("id"), "name": item.get("name") or "", "assignee_id": item.get("assignee_id"), "assignee_type": item.get("assignee_type"), "location": loc_name or "—", "primary": True}
         for remote in remote_servers:
             public_net = remote.get("public_net") or {}
+            loc_data = remote.get("datacenter") or remote.get("location") or {}
+            loc_name = loc_data.get("name") if isinstance(loc_data, dict) else loc_data
             for family in ("ipv4", "ipv6"):
                 info = public_net.get(family) or {}
                 address = info.get("ip")
@@ -951,7 +955,7 @@ async def ips_page(request: Request):
                     continue
                 key = str(address)
                 if key not in ip_items:
-                    ip_items[key] = {"address": address, "type": family, "id": info.get("id"), "name": "", "assignee_id": remote.get("id"), "assignee_type": "server", "location": (remote.get("datacenter") or {}).get("name") or (remote.get("location") or {}).get("name") or "—", "primary": False}
+                    ip_items[key] = {"address": address, "type": family, "id": info.get("id"), "name": "", "assignee_id": remote.get("id"), "assignee_type": "server", "location": loc_name or "—", "primary": False}
         rows = []
         server_opts = "".join(f'<option value="{esc(str(x.get("id")))}">{esc(x.get("name") or ("سرور #" + str(x.get("id"))))} · #{esc(str(x.get("id")))}</option>' for x in remote_servers)
         for item in sorted(ip_items.values(), key=lambda x: (x["type"], x["address"])):
@@ -1059,6 +1063,15 @@ async def ips_action(request: Request, provider_id: int, ip_id: int, action: str
             await api.get_server(server_id)  # verifies the target belongs to this API account
             await api.assign_primary_ip(ip_id, server_id)
         elif action == "unassign":
+            current_ips = await api.all_primary_ips()
+            current_ip = next((x for x in current_ips if int(x.get("id", -1)) == ip_id), None)
+            assigned_server_id = (current_ip or {}).get("assignee_id")
+            if assigned_server_id:
+                async with aiosqlite.connect(DB_PATH) as db:
+                    owner = await (await db.execute("SELECT user_id FROM servers WHERE provider_id=? AND hetzner_id=? AND provider_type='hetzner' LIMIT 1", (provider_id, int(assigned_server_id)))).fetchone()
+                    if owner and owner[0] is not None:
+                        await db.execute("INSERT INTO ip_ownership(provider_id,ip_id,user_id,updated_at) VALUES(?,?,?,?) ON CONFLICT(provider_id,ip_id) DO UPDATE SET user_id=excluded.user_id,updated_at=excluded.updated_at", (provider_id, ip_id, owner[0], datetime.utcnow().isoformat()))
+                        await db.commit()
             await api.unassign_primary_ip(ip_id)
         elif action == "delete":
             ips = await api.all_primary_ips()
