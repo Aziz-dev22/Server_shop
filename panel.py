@@ -919,6 +919,7 @@ async def ips_page(request: Request):
         owner_rows = await (await db.execute("SELECT provider_id,ip_id,user_id FROM ip_ownership")).fetchall()
         user_rows = await (await db.execute("SELECT telegram_id,full_name,username,email FROM users")).fetchall()
     local_by_remote = {(int(r[0] or 0), str(r[1])): r for r in local_rows if r[1] is not None}
+    local_by_remote_id = {str(r[1]): r for r in local_rows if r[1] is not None}
     manual_owners = {(int(r[0]), str(r[1])): r[2] for r in owner_rows}
     users = {str(r[0]): (r[1] or r[2] or r[3] or "") for r in user_rows}
     chosen = [a for a in accounts if not selected_pid or str(a[0]) == selected_pid]
@@ -959,7 +960,7 @@ async def ips_page(request: Request):
             ip_id = item.get("id")
             assignee_id = item.get("assignee_id")
             assigned_server = server_by_id.get(str(assignee_id)) if assignee_id is not None and item.get("assignee_type") == "server" else None
-            local = local_by_remote.get((int(provider_id), str(assignee_id))) if assignee_id is not None else None
+            local = (local_by_remote.get((int(provider_id), str(assignee_id))) or local_by_remote_id.get(str(assignee_id))) if assignee_id is not None else None
             manual_owner = manual_owners.get((int(provider_id), str(ip_id))) if ip_id is not None else None
             owner_id = local[3] if local and local[3] is not None else manual_owner
             owner_label = f'{owner_id} · {esc(users.get(str(owner_id), ""))}' if owner_id is not None else "بدون مالک"
