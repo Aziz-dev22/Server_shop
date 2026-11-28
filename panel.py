@@ -956,6 +956,9 @@ async def ips_page(request: Request):
                 key = str(address)
                 if key not in ip_items:
                     ip_items[key] = {"address": address, "type": family, "id": info.get("id"), "name": "", "assignee_id": remote.get("id"), "assignee_type": "server", "location": loc_name or "—", "primary": False}
+                elif not ip_items[key].get("assignee_id"):
+                    ip_items[key]["assignee_id"] = remote.get("id")
+                    ip_items[key]["assignee_type"] = "server"
         rows = []
         server_opts = "".join(f'<option value="{esc(str(x.get("id")))}">{esc(x.get("name") or ("سرور #" + str(x.get("id"))))} · #{esc(str(x.get("id")))}</option>' for x in remote_servers)
         for item in sorted(ip_items.values(), key=lambda x: (x["type"], x["address"])):
