@@ -190,6 +190,13 @@ CREATE TABLE IF NOT EXISTS pending_ip_cleanup (
     ip_address TEXT,
     cleanup_at TEXT
 );
+CREATE TABLE IF NOT EXISTS ip_ownership (
+    provider_id INTEGER NOT NULL,
+    ip_id INTEGER NOT NULL,
+    user_id INTEGER,
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY(provider_id, ip_id)
+);
 CREATE TABLE IF NOT EXISTS product_categories (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL UNIQUE, active INTEGER DEFAULT 1, created_at TEXT);
 CREATE TABLE IF NOT EXISTS products (id INTEGER PRIMARY KEY AUTOINCREMENT, category_id INTEGER, name TEXT NOT NULL, description TEXT DEFAULT '', image_url TEXT DEFAULT '', price_usd REAL NOT NULL DEFAULT 0, price_toman INTEGER NOT NULL DEFAULT 0, stock INTEGER NOT NULL DEFAULT 0, active INTEGER DEFAULT 1, created_at TEXT, updated_at TEXT, delivery_mode TEXT DEFAULT 'manual');
 CREATE TABLE IF NOT EXISTS product_orders (id INTEGER PRIMARY KEY AUTOINCREMENT, product_id INTEGER NOT NULL, product_name TEXT NOT NULL, quantity INTEGER NOT NULL, customer_name TEXT NOT NULL, mobile TEXT NOT NULL, email TEXT DEFAULT '', amount_usd REAL NOT NULL DEFAULT 0, amount_toman INTEGER NOT NULL DEFAULT 0, status TEXT DEFAULT 'pending', authority TEXT UNIQUE, ref_id TEXT, created_at TEXT, paid_at TEXT, delivery_note TEXT DEFAULT '', delivery_token_hash TEXT);
@@ -339,6 +346,7 @@ async def init_db():
         await _safe_add_column(db, "product_orders", "gateway_due_toman INTEGER DEFAULT 0")
         await _safe_add_column(db, "product_orders", "currency_rate REAL DEFAULT 100000")
         await _safe_add_column(db, "web_server_orders", "gateway_due_toman INTEGER DEFAULT 0")
+        await _safe_add_column(db, "web_server_orders", "ipv6_enabled INTEGER DEFAULT 0")
         await db.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_users_email_unique ON users(email) WHERE email IS NOT NULL AND email != ''")
         await db.execute("CREATE INDEX IF NOT EXISTS idx_product_orders_status_gateway ON product_orders(status,gateway_method)")
         await db.execute("CREATE INDEX IF NOT EXISTS idx_web_server_orders_status_gateway ON web_server_orders(status,gateway_method)")
@@ -1067,13 +1075,21 @@ class HetznerAPI:
             page = meta["next_page"]
         return servers
 
-    async def create_server(self, name, server_type, image, location, labels=None):
+    async def all_primary_ips(self):
+        """تمام Primary IPهای اکانت Hetzner را با صفحه‌بندی دریافت می‌کند."""
+        return await self._get_paged("/primary_ips", "primary_ips")
+
+    async def create_server(self, name, server_type, image, location, labels=None, ipv6_enabled=False):
         """POST /v1/servers. هر خطا با کامل‌ترین جزئیات (کد، پیام، details و بدنه‌ی خام JSON) لاگ می‌شود."""
         missing = [k for k, v in (("name", name), ("server_type", server_type), ("image", image), ("location", location))
                    if v is None or str(v).strip() == ""]
         if missing:
             raise HetznerPreflightError("پارامتر ساخت سرور ناقص است: " + ", ".join(missing), code="missing_parameter")
-        payload = {"name": str(name), "server_type": str(server_type), "image": str(image), "location": str(location)}
+        payload = {
+            "name": str(name), "server_type": str(server_type), "image": str(image),
+            "location": str(location),
+            "public_net": {"enable_ipv4": True, "enable_ipv6": bool(ipv6_enabled)},
+        }
         if labels:
             payload["labels"] = {str(k): str(v) for k, v in labels.items()}
         try:
@@ -1603,7 +1619,7 @@ async def _find_our_server(api: "HetznerAPI", server_name: str, order_ref: str, 
     return None
 
 
-async def create_hetzner_server_with_failover(providers, *, server_name, server_type, image, location, order_ref):
+async def create_hetzner_server_with_failover(providers, *, server_name, server_type, image, location, order_ref, ipv6_enabled=False):
     """سرور را روی اولین API که واقعاً توان ساخت دارد می‌سازد.
 
     - موجودی، Server Type، Location، Image و Token همیشه از همان API (همان اکانت) بررسی و استفاده می‌شوند.
@@ -1655,7 +1671,7 @@ async def create_hetzner_server_with_failover(providers, *, server_name, server_
         # ۳) ساخت
         for attempt in (1, 2):
             try:
-                server, root_password = await api.create_server(server_name, server_type, image_ref, location, labels=labels)
+                server, root_password = await api.create_server(server_name, server_type, image_ref, location, labels=labels, ipv6_enabled=ipv6_enabled)
                 return success(pid, ptoken, server, root_password, image_ref)
             except Exception as exc:
                 kind = getattr(exc, "kind", "network_unknown")
@@ -3485,7 +3501,7 @@ async def back_buy_image(call: CallbackQuery, state: FSMContext):
 @router.callback_query(BuyFlow.image, F.data.startswith("img_"))
 async def buy_image(call: CallbackQuery, state: FSMContext):
     image_id = call.data.replace("img_", "")
-    await state.update_data(image=image_id)
+    await state.update_data(image=image_id, ipv6_enabled=False)
     data = await state.get_data()
     provider_type = data.get("provider_type", "hetzner")
     async with aiosqlite.connect(DB_PATH) as db:
@@ -3506,16 +3522,46 @@ async def buy_image(call: CallbackQuery, state: FSMContext):
         f"قیمت ماهانه: {fmt_price(price)}\n\n"
         "آیا تایید می‌کنید؟"
     )
-    kb = InlineKeyboardMarkup(
-        inline_keyboard=[
-            [InlineKeyboardButton(text="✅ خرید با کیف پول", callback_data="confirm_buy")],
-            [InlineKeyboardButton(text="💳 پرداخت مستقیم یا ترکیبی با درگاه", callback_data="webpay_server")],
-            [InlineKeyboardButton(text="🔙 بازگشت به سیستم‌عامل‌ها", callback_data="back_buy_image")],
-        ]
-    )
+    buy_rows = []
+    if provider_type == "hetzner":
+        buy_rows.append([InlineKeyboardButton(text="🌐 IPv6: خاموش", callback_data="toggle_buy_ipv6")])
+    buy_rows.extend([
+        [InlineKeyboardButton(text="✅ خرید با کیف پول", callback_data="confirm_buy")],
+        [InlineKeyboardButton(text="💳 پرداخت مستقیم یا ترکیبی با درگاه", callback_data="webpay_server")],
+        [InlineKeyboardButton(text="🔙 بازگشت به سیستم‌عامل‌ها", callback_data="back_buy_image")],
+    ])
+    kb = InlineKeyboardMarkup(inline_keyboard=buy_rows)
     await state.set_state(BuyFlow.confirm)
     await call.message.edit_text(text, reply_markup=kb)
     await call.answer()
+
+
+@router.callback_query(BuyFlow.confirm, F.data == "toggle_buy_ipv6")
+async def toggle_buy_ipv6(call: CallbackQuery, state: FSMContext):
+    data = await state.get_data()
+    if data.get("provider_type", "hetzner") != "hetzner":
+        await call.answer("این گزینه فقط برای Hetzner پشتیبانی می‌شود.", show_alert=True)
+        return
+    enabled = not bool(data.get("ipv6_enabled", False))
+    await state.update_data(ipv6_enabled=enabled)
+    data["ipv6_enabled"] = enabled
+    summary = (
+        "🧾 خلاصه سفارش:\n\n"
+        f"سرویس‌دهنده: {PROVIDER_LABELS.get(data.get('provider_type', 'hetzner'), data.get('provider_type', 'hetzner'))}\n"
+        f"دیتاسنتر: {data['location']}\n"
+        f"پلن: {data['plan_title']}\n"
+        f"قیمت ماهانه: {fmt_price(data.get('price', 0))}\n"
+        f"IPv6: {'فعال' if enabled else 'غیرفعال'}\n\n"
+        "آیا تایید می‌کنید؟"
+    )
+    kb = InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text=f"🌐 IPv6: {'روشن' if enabled else 'خاموش'}", callback_data="toggle_buy_ipv6")],
+        [InlineKeyboardButton(text="✅ خرید با کیف پول", callback_data="confirm_buy")],
+        [InlineKeyboardButton(text="💳 پرداخت مستقیم یا ترکیبی با درگاه", callback_data="webpay_server")],
+        [InlineKeyboardButton(text="🔙 بازگشت به سیستم‌عامل‌ها", callback_data="back_buy_image")],
+    ])
+    await call.message.edit_text(summary, reply_markup=kb)
+    await call.answer("تنظیم IPv6 به‌روزرسانی شد.")
 
 
 @router.callback_query(BuyFlow.confirm, F.data == "webpay_server")
@@ -3523,7 +3569,7 @@ async def webpay_server_checkout(call: CallbackQuery, state: FSMContext):
     data=await state.get_data();base=os.getenv("PUBLIC_BASE_URL","").rstrip("/")
     if not base or not data.get("plan_id") or not data.get("image"):
         await call.answer("آدرس عمومی سایت یا اطلاعات سفارش تنظیم نشده است.",show_alert=True);return
-    params=urlencode({"provider":data.get("provider_type","hetzner"),"location":data.get("location",""),"plan_id":data.get("plan_id"),"image":data.get("image")})
+    params=urlencode({"provider":data.get("provider_type","hetzner"),"location":data.get("location",""),"plan_id":data.get("plan_id"),"image":data.get("image"),"ipv6":int(bool(data.get("ipv6_enabled",False)))})
     raw=secrets.token_urlsafe(24)
     async with aiosqlite.connect(DB_PATH) as db:
         await db.execute("INSERT INTO customer_web_tokens(token_hash,telegram_id,redirect_path,expires_at) VALUES(?,?,?,?)",(hashlib.sha256(raw.encode()).hexdigest(),call.from_user.id,"/servers/buy?"+params,(datetime.utcnow()+timedelta(minutes=15)).isoformat()))
@@ -3602,7 +3648,7 @@ async def _buy_confirm_impl(call: CallbackQuery, state: FSMContext):
         if not user or (not admin_free and user[3] < price):
             base=os.getenv("PUBLIC_BASE_URL","").rstrip("/")
             if base and data.get("plan_id") and data.get("image"):
-                params=urlencode({"provider":provider_type,"location":data.get("location",""),"plan_id":data.get("plan_id"),"image":data.get("image")})
+                params=urlencode({"provider":provider_type,"location":data.get("location",""),"plan_id":data.get("plan_id"),"image":data.get("image"),"ipv6":int(bool(data.get("ipv6_enabled",False)))})
                 raw=secrets.token_urlsafe(24); digest=hashlib.sha256(raw.encode()).hexdigest()
                 await db.execute("INSERT INTO customer_web_tokens(token_hash,telegram_id,redirect_path,expires_at) VALUES(?,?,?,?)",(digest,user_id,"/servers/buy?"+params,(datetime.utcnow()+timedelta(minutes=15)).isoformat()))
                 await db.commit()
@@ -3633,6 +3679,7 @@ async def _buy_confirm_impl(call: CallbackQuery, state: FSMContext):
             created = await create_hetzner_server_with_failover(
                 providers, server_name=server_name, server_type=data["server_type"],
                 image=data["image"], location=data["location"], order_ref=order_ref,
+                ipv6_enabled=bool(data.get("ipv6_enabled", False)),
             )
         except HetznerCreateFailed as failure:
             await report_hetzner_create_failure(call, user_id, data, failure)
@@ -5501,7 +5548,8 @@ async def adm_direct_confirm(call: CallbackQuery, state: FSMContext):
     try:
         image_ref = await api.resolve_image(data["image"], data["server_type"])
         server, root_password = await api.create_server(
-            name=server_name, server_type=data["server_type"], image=image_ref, location=data["location"]
+            name=server_name, server_type=data["server_type"], image=image_ref, location=data["location"],
+            ipv6_enabled=bool(data.get("ipv6_enabled", False)),
         )
     except Exception as e:
         detail = e.describe() if isinstance(e, HetznerError) else str(e)
@@ -5551,13 +5599,13 @@ async def complete_web_server_order(order_id: int, reference: str = ""):
     """Create a paid web server order exactly once and persist it without charging wallet twice."""
     async with aiosqlite.connect(DB_PATH) as db:
         await db.execute("BEGIN IMMEDIATE")
-        row=await (await db.execute("SELECT user_id,provider_type,location,plan_id,plan_title,server_type,image,price_usd,status,gateway_method,wallet_used_usd,gateway_due_usd FROM web_server_orders WHERE id=?",(order_id,))).fetchone()
+        row=await (await db.execute("SELECT user_id,provider_type,location,plan_id,plan_title,server_type,image,price_usd,status,gateway_method,wallet_used_usd,gateway_due_usd,COALESCE(ipv6_enabled,0) FROM web_server_orders WHERE id=?",(order_id,))).fetchone()
         if not row or row[8] != "pending_payment":
             await db.commit(); return None
         await db.execute("UPDATE web_server_orders SET status='creating',paid_at=? WHERE id=?",(datetime.utcnow().isoformat(),order_id))
         await finalize_coupon_redemption(db, "server", order_id, True)
         await db.commit()
-    user_id,ptype,location,plan_id,plan_title,server_type,image,price,_,gateway_method,wallet_used,gateway_due=row
+    user_id,ptype,location,plan_id,plan_title,server_type,image,price,_,gateway_method,wallet_used,gateway_due,ipv6_enabled=row
     server_name=f"srv-{user_id}-{secrets.token_hex(3)}"; order_ref=secrets.token_hex(8); provider_id=None
     try:
         async with aiosqlite.connect(DB_PATH) as db:
@@ -5565,7 +5613,7 @@ async def complete_web_server_order(order_id: int, reference: str = ""):
             cur=await db.execute("SELECT markup_percent FROM plans WHERE id=?",(plan_id,)); await cur.fetchone()
         if not providers: raise RuntimeError("هیچ API فعالی برای این سرویس‌دهنده وجود ندارد")
         if ptype=="hetzner":
-            created=await create_hetzner_server_with_failover(providers,server_name=server_name,server_type=server_type,image=image,location=location,order_ref=order_ref)
+            created=await create_hetzner_server_with_failover(providers,server_name=server_name,server_type=server_type,image=image,location=location,order_ref=order_ref,ipv6_enabled=bool(ipv6_enabled))
             server,root_password=created["server"],created["root_password"]; provider_id=created["provider_id"]; ptype="hetzner"; image=created.get("image") or image; server_name=server.get("name") or server_name
         else:
             provider_id,token=providers[0]; api=make_provider_api(ptype,token)
