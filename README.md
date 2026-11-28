@@ -56,7 +56,7 @@
 روی سرور اوبونتو (Ubuntu 22.04 یا 24.04) این یک خط را اجرا کنید:
 
 ```bash
-sudo bash <(curl -fsSL https://raw.githubusercontent.com/Aziz-dev22/server_shop/main/install.sh)
+curl -fsSL https://raw.githubusercontent.com/Aziz-dev22/server_shop/main/install.sh -o install.sh && bash install.sh
 ```
 
 یک منو با ۴ گزینه نمایش داده می‌شود:
