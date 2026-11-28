@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # نصب‌کننده ربات تلگرام، پنل مدیریت و فروشگاه مستقل، با منوی چهار گزینه‌ای
 #
-# اجرا (روش امن‌تر روی سرورهای مینیمال):
-#   curl -fsSL -o install.sh https://raw.githubusercontent.com/Aziz-dev22/server_shop/main/install.sh
-#   sudo bash install.sh
+# دستور کوتاه نصب (پس از ورود با کاربر root):
+#   curl -fsSL https://raw.githubusercontent.com/Aziz-dev22/server_shop/main/install.sh -o install.sh && bash install.sh
+# اگر با کاربر عادی وارد شده‌اید، به‌جای bash از sudo bash استفاده کنید.
 #
 set -e
 
