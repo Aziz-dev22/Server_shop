@@ -59,6 +59,7 @@ NAV_ITEMS = [
     ("/admin", "📊 داشبورد"),
     ("/users", "👥 کاربران"),
     ("/servers", "🖥 سرورها"),
+    ("/ips", "🌐 مدیریت IPها"),
     ("/backup", "🗄 بکاپ خودکار و عضویت اجباری"),
     ("/ip-pricing", "🌐 قیمت و دفعات رایگان تغییر IP"),
     ("/server-transfer", "🔁 انتقال سرورها بین APIها"),
@@ -901,6 +902,208 @@ async def server_transfer_submit(request: Request):
         await db.execute("UPDATE servers SET provider_id=?, provider_type='hetzner' WHERE hetzner_id=? AND COALESCE(provider_type,'hetzner')='hetzner'", (provider_id, int(server[0])))
         await db.commit()
     return RedirectResponse("/server-transfer?ok=" + urllib.parse.quote(f"دسترسی API مقصد ({provider[2] or provider_id}) تأیید شد و ارتباط سرور در دیتابیس به‌روزرسانی شد."), status_code=303)
+
+
+# ---------------------------------------------------------------------------
+# مدیریت یکپارچه IPهای اکانت‌های Hetzner
+# ---------------------------------------------------------------------------
+@app.get("/ips", response_class=HTMLResponse)
+async def ips_page(request: Request):
+    if not get_session(request):
+        return RedirectResponse("/login")
+    selected_pid = request.query_params.get("pid", "").strip()
+    async with aiosqlite.connect(DB_PATH) as db:
+        cur = await db.execute("SELECT id,label,api_token,active FROM provider WHERE type='hetzner' ORDER BY id DESC")
+        accounts = await cur.fetchall()
+        local_rows = await (await db.execute("SELECT provider_id,hetzner_id,id,user_id,name FROM servers WHERE provider_type='hetzner'")).fetchall()
+        owner_rows = await (await db.execute("SELECT provider_id,ip_id,user_id FROM ip_ownership")).fetchall()
+        user_rows = await (await db.execute("SELECT telegram_id,full_name,username,email FROM users")).fetchall()
+    local_by_remote = {(int(r[0] or 0), str(r[1])): r for r in local_rows if r[1] is not None}
+    manual_owners = {(int(r[0]), str(r[1])): r[2] for r in owner_rows}
+    users = {str(r[0]): (r[1] or r[2] or r[3] or "") for r in user_rows}
+    chosen = [a for a in accounts if not selected_pid or str(a[0]) == selected_pid]
+    account_opts = "".join(
+        f'<option value="{a[0]}" {"selected" if str(a[0]) == selected_pid else ""}>{esc(a[1] or ("اکانت #" + str(a[0])))} · #{a[0]} {"(فعال)" if a[3] else "(غیرفعال)"}</option>'
+        for a in accounts
+    )
+    sections = []
+    total = 0
+    for provider_id, label, token, active in chosen:
+        try:
+            api = core.HetznerAPI(token)
+            primary_ips, remote_servers = await __import__("asyncio").gather(api.all_primary_ips(), api.all_servers())
+        except Exception as exc:
+            sections.append(f'<div class="card"><h3>{esc(label or ("اکانت #" + str(provider_id)))}</h3><div class="msg err">دریافت IPها ناموفق بود: {esc(str(exc)[:250])}</div></div>')
+            continue
+        server_by_id = {str(x.get("id")): x for x in remote_servers}
+        ip_items = {}
+        for item in primary_ips:
+            address = item.get("ip") or item.get("ip_address") or ""
+            if address:
+                ip_items[str(address)] = {"address": address, "type": item.get("type") or ("ipv6" if ":" in address else "ipv4"), "id": item.get("id"), "name": item.get("name") or "", "assignee_id": item.get("assignee_id"), "assignee_type": item.get("assignee_type"), "location": (item.get("datacenter") or {}).get("name") or (item.get("location") or {}).get("name") or "—", "primary": True}
+        for remote in remote_servers:
+            public_net = remote.get("public_net") or {}
+            for family in ("ipv4", "ipv6"):
+                info = public_net.get(family) or {}
+                address = info.get("ip")
+                if not address:
+                    continue
+                key = str(address)
+                if key not in ip_items:
+                    ip_items[key] = {"address": address, "type": family, "id": info.get("id"), "name": "", "assignee_id": remote.get("id"), "assignee_type": "server", "location": (remote.get("datacenter") or {}).get("name") or (remote.get("location") or {}).get("name") or "—", "primary": False}
+        rows = []
+        server_opts = "".join(f'<option value="{esc(str(x.get("id")))}">{esc(x.get("name") or ("سرور #" + str(x.get("id"))))} · #{esc(str(x.get("id")))}</option>' for x in remote_servers)
+        for item in sorted(ip_items.values(), key=lambda x: (x["type"], x["address"])):
+            total += 1
+            address = str(item["address"])
+            ip_id = item.get("id")
+            assignee_id = item.get("assignee_id")
+            assigned_server = server_by_id.get(str(assignee_id)) if assignee_id is not None and item.get("assignee_type") == "server" else None
+            local = local_by_remote.get((int(provider_id), str(assignee_id))) if assignee_id is not None else None
+            manual_owner = manual_owners.get((int(provider_id), str(ip_id))) if ip_id is not None else None
+            owner_id = local[3] if local and local[3] is not None else manual_owner
+            owner_label = f'{owner_id} · {esc(users.get(str(owner_id), ""))}' if owner_id is not None else "بدون مالک"
+            server_label = f'{esc(assigned_server.get("name") or "سرور")} · #{esc(str(assignee_id))}' if assigned_server else (f'سرور #{esc(str(assignee_id))}' if assignee_id else "آزاد؛ متصل به سروری نیست")
+            status_label = "متصل به سرور" if assignee_id else "آزاد"
+            if ip_id is not None:
+                if assignee_id:
+                    action_html = f'<form class="inline" method="post" action="/ips/{provider_id}/{ip_id}/action/unassign"><button class="btn small gray">آزادسازی</button></form>'
+                else:
+                    action_html = f'<form class="inline" method="post" action="/ips/{provider_id}/{ip_id}/action/assign"><select name="server_id" required>{server_opts}</select><button class="btn small">اتصال به سرور</button></form>'
+                if not assignee_id:
+                    action_html += f'<form class="inline" method="post" action="/ips/{provider_id}/{ip_id}/action/delete" onsubmit="return confirm(\'حذف دائمی این IP؟\')"><button class="btn small red">حذف IP</button></form>'
+                action_html += f'<form class="inline" method="post" action="/ips/owner"><input type="hidden" name="provider_id" value="{provider_id}"><input type="hidden" name="ip_id" value="{ip_id}"><input name="user_id" type="number" placeholder="شناسه مالک" value="{esc(str(owner_id) if owner_id is not None else "")}" style="width:130px"><button class="btn small gray">ثبت مالک</button></form>'
+            else:
+                action_html = '<span class="muted">IP پیش‌فرض سرور؛ مدیریت اتصال از طریق سرور انجام می‌شود.</span>'
+            rows.append(f'<tr><td><code dir="ltr">{esc(address)}</code></td><td>{esc(item["type"].upper())}</td><td>{esc(item.get("name") or "—")}</td><td>{esc(str(item.get("location") or "—"))}</td><td>{status_label}<br>{server_label}</td><td>{owner_label}</td><td>{action_html}</td></tr>')
+        location_opts = ""
+        try:
+            locations = await api.locations()
+            location_opts = "".join(f'<option value="{esc(x.get("name"))}">{esc(x.get("city") or x.get("name"))} · {esc(x.get("name"))}</option>' for x in locations)
+        except Exception:
+            pass
+        sections.append(f"""
+        <div class="card">
+          <h2>{esc(label or ("اکانت #" + str(provider_id)))} · API #{provider_id}</h2>
+          <p>وضعیت اکانت: {"فعال" if active else "غیرفعال"} · تعداد IPهای قابل مشاهده: {len(ip_items)}</p>
+          <form method="post" action="/ips/create" class="inline">
+            <input type="hidden" name="provider_id" value="{provider_id}">
+            <input name="name" maxlength="64" placeholder="نام اختیاری IP">
+            <select name="type"><option value="ipv4">IPv4</option><option value="ipv6">IPv6</option></select>
+            <select name="location" required>{location_opts}</select>
+            <button class="btn small green">ساخت Primary IP</button>
+          </form>
+          <div class="table-wrap"><table>
+            <tr><th>آدرس</th><th>نوع</th><th>نام</th><th>موقعیت</th><th>وضعیت اتصال</th><th>مالک</th><th>مدیریت</th></tr>
+            {''.join(rows) or '<tr><td colspan="7">برای این اکانت IPای پیدا نشد.</td></tr>'}
+          </table></div>
+        </div>""")
+    if not accounts:
+        sections.append('<div class="card">ابتدا یک API از نوع Hetzner اضافه کنید.</div>')
+    flash = ""
+    if request.query_params.get("ok"):
+        flash = f'<div class="msg ok">{esc(request.query_params.get("ok"))}</div>'
+    elif request.query_params.get("err"):
+        flash = f'<div class="msg err">{esc(request.query_params.get("err"))}</div>'
+    body = f"""
+    <h1>🌐 مدیریت IPهای اکانت‌ها</h1>
+    {flash}
+    <div class="card"><p>این صفحه Primary IPهای هتزنر و IPv4/IPv6 متصل به تمام سرورها را از همه اکانت‌های Hetzner نمایش می‌دهد. مالک IP متصل از مالک سرور خوانده می‌شود؛ برای IP آزاد می‌توانید مالک را جداگانه تعیین کنید.</p>
+    <form method="get" action="/ips"><label>فیلتر اکانت</label><select name="pid"><option value="">همه اکانت‌ها</option>{account_opts}</select><button class="btn">نمایش</button> <strong>مجموع IPهای نمایش‌داده‌شده: {total}</strong></form></div>
+    {''.join(sections)}
+    """
+    return page("مدیریت IPها", body, "/ips")
+
+
+@app.post("/ips/create")
+async def ips_create(request: Request):
+    if not get_session(request):
+        return RedirectResponse("/login")
+    form = await request.form()
+    try:
+        provider_id = int(form.get("provider_id", 0))
+        ip_type = str(form.get("type", "ipv4"))
+        location = str(form.get("location", "")).strip()
+        name = str(form.get("name", "")).strip() or f"managed-{ip_type}-{secrets.token_hex(3)}"
+        if ip_type not in ("ipv4", "ipv6") or not location:
+            raise ValueError()
+    except Exception:
+        return RedirectResponse("/ips?err=" + urllib.parse.quote("اطلاعات ساخت IP معتبر نیست."), status_code=303)
+    async with aiosqlite.connect(DB_PATH) as db:
+        row = await (await db.execute("SELECT api_token FROM provider WHERE id=? AND type='hetzner'", (provider_id,))).fetchone()
+    if not row:
+        return RedirectResponse("/ips?err=" + urllib.parse.quote("اکانت Hetzner پیدا نشد."), status_code=303)
+    try:
+        created = await core.HetznerAPI(row[0]).create_primary_ip(name, ip_type, location)
+        return RedirectResponse("/ips?pid=" + str(provider_id) + "&ok=" + urllib.parse.quote(f"IP {created.get('ip')} ساخته شد."), status_code=303)
+    except Exception as exc:
+        return RedirectResponse("/ips?pid=" + str(provider_id) + "&err=" + urllib.parse.quote(str(exc)[:250]), status_code=303)
+
+
+@app.post("/ips/{provider_id}/{ip_id}/action/{action}")
+async def ips_action(request: Request, provider_id: int, ip_id: int, action: str):
+    if not get_session(request):
+        return RedirectResponse("/login")
+    async with aiosqlite.connect(DB_PATH) as db:
+        row = await (await db.execute("SELECT api_token FROM provider WHERE id=? AND type='hetzner'", (provider_id,))).fetchone()
+    if not row:
+        return RedirectResponse("/ips?err=" + urllib.parse.quote("اکانت Hetzner پیدا نشد."), status_code=303)
+    api = core.HetznerAPI(row[0])
+    try:
+        if action == "assign":
+            form = await request.form()
+            server_id = int(form.get("server_id", 0))
+            if server_id <= 0:
+                raise ValueError("شناسه سرور نامعتبر است.")
+            await api.get_server(server_id)  # verifies the target belongs to this API account
+            await api.assign_primary_ip(ip_id, server_id)
+        elif action == "unassign":
+            await api.unassign_primary_ip(ip_id)
+        elif action == "delete":
+            ips = await api.all_primary_ips()
+            target = next((x for x in ips if int(x.get("id", -1)) == ip_id), None)
+            if not target:
+                raise ValueError("IP در این اکانت پیدا نشد.")
+            if target.get("assignee_id"):
+                raise ValueError("ابتدا IP را از سرور جدا کنید.")
+            await api.delete_primary_ip(ip_id)
+            async with aiosqlite.connect(DB_PATH) as db:
+                await db.execute("DELETE FROM ip_ownership WHERE provider_id=? AND ip_id=?", (provider_id, ip_id))
+                await db.commit()
+        else:
+            raise ValueError("عملیات نامعتبر است.")
+        return RedirectResponse("/ips?pid=" + str(provider_id) + "&ok=" + urllib.parse.quote("عملیات IP با موفقیت انجام شد."), status_code=303)
+    except Exception as exc:
+        return RedirectResponse("/ips?pid=" + str(provider_id) + "&err=" + urllib.parse.quote(str(exc)[:250]), status_code=303)
+
+
+@app.post("/ips/owner")
+async def ips_set_owner(request: Request):
+    if not get_session(request):
+        return RedirectResponse("/login")
+    form = await request.form()
+    try:
+        provider_id = int(form.get("provider_id", 0))
+        ip_id = int(form.get("ip_id", 0))
+        raw_owner = str(form.get("user_id", "")).strip()
+        user_id = int(raw_owner) if raw_owner else None
+        if provider_id <= 0 or ip_id <= 0:
+            raise ValueError()
+    except Exception:
+        return RedirectResponse("/ips?err=" + urllib.parse.quote("اطلاعات مالکیت معتبر نیست."), status_code=303)
+    async with aiosqlite.connect(DB_PATH) as db:
+        provider = await (await db.execute("SELECT api_token FROM provider WHERE id=? AND type='hetzner'", (provider_id,))).fetchone()
+        if not provider:
+            return RedirectResponse("/ips?err=" + urllib.parse.quote("اکانت Hetzner پیدا نشد."), status_code=303)
+        ips = await core.HetznerAPI(provider[0]).all_primary_ips()
+        if not any(int(x.get("id", -1)) == ip_id for x in ips):
+            return RedirectResponse("/ips?pid=" + str(provider_id) + "&err=" + urllib.parse.quote("IP در اکانت انتخابی پیدا نشد."), status_code=303)
+        if user_id is None:
+            await db.execute("DELETE FROM ip_ownership WHERE provider_id=? AND ip_id=?", (provider_id, ip_id))
+        else:
+            await db.execute("INSERT INTO ip_ownership(provider_id,ip_id,user_id,updated_at) VALUES(?,?,?,?) ON CONFLICT(provider_id,ip_id) DO UPDATE SET user_id=excluded.user_id,updated_at=excluded.updated_at", (provider_id, ip_id, user_id, datetime.utcnow().isoformat()))
+        await db.commit()
+    return RedirectResponse("/ips?pid=" + str(provider_id) + "&ok=" + urllib.parse.quote("مالکیت IP ذخیره شد."), status_code=303)
 
 
 # ---------------------------------------------------------------------------
@@ -2686,6 +2889,7 @@ async def admin_server_purchase_page(request: Request):
     <label>پلن فعال</label><select name="plan_id" required>{plan_opts}</select>
     <label>لوکیشن مطابق پلن</label><input name="location" required placeholder="مثلاً nbg1">
     <label>شناسه سیستم‌عامل / Image ID</label><input name="image" required>
+    <label class="check-row"><input type="checkbox" name="ipv6_enabled" value="1"> فعال‌سازی IPv6 (اختیاری، فقط Hetzner)</label>
     <button class="btn green">ثبت خرید و ساخت سرور</button></form></div>
     <div class="card"><h3>انتخاب سریع مشتری</h3><select onchange="document.querySelector('[name=user_id]').value=this.value"><option value="">انتخاب مشتری</option>{user_opts}</select></div>
     """
@@ -2698,6 +2902,7 @@ async def admin_server_purchase_do(request: Request):
     if not sess:
         return RedirectResponse("/login")
     form = await request.form()
+    ipv6_enabled = str(form.get("ipv6_enabled", "")).lower() in ("1", "on", "true", "yes")
     try:
         user_id = int(form.get("user_id", 0))
         plan_id = int(form.get("plan_id", 0))
@@ -2769,7 +2974,7 @@ async def admin_server_purchase_do(request: Request):
     server_name = "admin-" + str(user_id) + "-" + secrets.token_hex(3)
     try:
         if provider == "hetzner":
-            created = await core.create_hetzner_server_with_failover(providers, server_name=server_name, server_type=plan[2], image=image_id, location=location, order_ref=secrets.token_hex(8))
+            created = await core.create_hetzner_server_with_failover(providers, server_name=server_name, server_type=plan[2], image=image_id, location=location, order_ref=secrets.token_hex(8), ipv6_enabled=ipv6_enabled)
             server, root_password = created["server"], created["root_password"]
             provider_id = created["provider_id"]
             image_id = created.get("image") or image_id
