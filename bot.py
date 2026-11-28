@@ -3519,8 +3519,9 @@ async def buy_image(call: CallbackQuery, state: FSMContext):
         f"سرویس‌دهنده: {PROVIDER_LABELS.get(provider_type, provider_type)}\n"
         f"دیتاسنتر: {data['location']}\n"
         f"پلن: {data['plan_title']}\n"
-        f"قیمت ماهانه: {fmt_price(price)}\n\n"
-        "آیا تایید می‌کنید؟"
+        f"قیمت ماهانه: {fmt_price(price)}\n"
+        + (f"IPv6: {'فعال' if data.get('ipv6_enabled') else 'غیرفعال'}\n" if provider_type == "hetzner" else "")
+        + "\nآیا تایید می‌کنید؟"
     )
     buy_rows = []
     if provider_type == "hetzner":
