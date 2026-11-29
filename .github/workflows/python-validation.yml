@@ -1,0 +1,41 @@
+name: Python validation
+
+on:
+  push:
+    branches: [professional-upgrade]
+  pull_request:
+    branches: [main]
+
+jobs:
+  syntax-and-security-smoke:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Compile application modules
+        run: python -m compileall -q bot.py panel.py website.py website_common.py
+      - name: Check destructive routes use POST
+        run: |
+          python - <<'PY'
+          import ast
+          from pathlib import Path
+          tree = ast.parse(Path("panel.py").read_text(encoding="utf-8"))
+          routes = {}
+          for node in tree.body:
+              if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                  continue
+              for dec in node.decorator_list:
+                  if isinstance(dec, ast.Call) and isinstance(dec.func, ast.Attribute) and isinstance(dec.func.value, ast.Name) and dec.func.value.id == "app":
+                      if dec.args and isinstance(dec.args[0], ast.Constant):
+                          routes[dec.args[0].value] = dec.func.attr.upper()
+          required = {
+              "/servers/{server_id}/delete-approve": "POST",
+              "/servers/{server_id}/delete-cancel": "POST",
+              "/wallet-requests/{req_id}/approve": "POST",
+          }
+          for route, method in required.items():
+              assert routes.get(route) == method, f"{route} must use {method}, got {routes.get(route)}"
+          print("Route smoke checks passed")
+          PY
