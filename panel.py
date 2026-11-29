@@ -2078,21 +2078,43 @@ async def wallet_requests_list(request: Request):
 async def wallet_request_approve(request: Request, req_id: int):
     sess = get_session(request)
     if not sess:
-        return RedirectResponse("/login")
+        return RedirectResponse("/login", status_code=303)
+    credited_user = None
+    credited_amount = 0
     async with aiosqlite.connect(DB_PATH) as db:
-        cur = await db.execute("SELECT user_id, amount, status FROM wallet_requests WHERE id=?", (req_id,))
+        await db.execute("BEGIN IMMEDIATE")
+        cur = await db.execute(
+            "SELECT user_id, amount FROM wallet_requests WHERE id=? AND status='pending'",
+            (req_id,),
+        )
         row = await cur.fetchone()
-        if row and row[2] == "pending":
-            await db.execute("UPDATE wallet_requests SET status='approved' WHERE id=?", (req_id,))
-            await db.execute("UPDATE users SET balance = balance + ? WHERE telegram_id=?", (row[1], row[0]))
-            await db.commit()
-            if core.BOT_TOKEN:
-                try:
-                    bot = Bot(token=core.BOT_TOKEN, default=DefaultBotProperties(parse_mode=ParseMode.HTML))
-                    await bot.send_message(row[0], f"✅ کیف پول شما به مبلغ {core.fmt_price(row[1])} شارژ شد.")
-                    await bot.session.close()
-                except Exception:
-                    pass
+        if row:
+            changed = await db.execute(
+                "UPDATE wallet_requests SET status='approved' WHERE id=? AND status='pending'",
+                (req_id,),
+            )
+            if changed.rowcount == 1:
+                credited_user, credited_amount = row[0], float(row[1] or 0)
+                await db.execute(
+                    "UPDATE users SET balance=balance+? WHERE telegram_id=?",
+                    (credited_amount, credited_user),
+                )
+                await db.execute(
+                    "INSERT INTO wallet_transactions(user_id,amount_usd,kind,reference,created_at) VALUES(?,?,?,?,?)",
+                    (credited_user, credited_amount, "manual_topup", f"wallet-request-{req_id}", datetime.utcnow().isoformat()),
+                )
+                await db.commit()
+            else:
+                await db.rollback()
+        else:
+            await db.rollback()
+    if credited_user and core.BOT_TOKEN:
+        try:
+            bot = Bot(token=core.BOT_TOKEN, default=DefaultBotProperties(parse_mode=ParseMode.HTML))
+            await bot.send_message(credited_user, f"✅ کیف پول شما به مبلغ {core.fmt_price(credited_amount)} شارژ شد.")
+            await bot.session.close()
+        except Exception:
+            core.logger.exception("Failed to notify user about approved wallet request %s", req_id)
     return RedirectResponse("/wallet-requests", status_code=303)
 
 
