@@ -20,6 +20,7 @@ import logging
 import math
 import os
 import secrets
+import re
 import zipfile
 import tempfile
 from urllib.parse import urlencode
@@ -2097,8 +2098,36 @@ async def oxapay_poller(bot: Bot):
 # ---------------------------------------------------------------------------
 # درگاه پرداخت ارز دیجیتال (NOWPayments)
 # ---------------------------------------------------------------------------
+def normalize_nowpayments_currencies(value):
+    """Parse and validate a comma-separated list of NOWPayments currency codes."""
+    values = value if isinstance(value, (list, tuple, set)) else str(value or "").split(",")
+    result = []
+    for item in values:
+        currency = str(item or "").strip().lower()
+        if not currency:
+            continue
+        if not re.fullmatch(r"[a-z0-9]+", currency):
+            raise ValueError(f"کد ارز نامعتبر است: {currency}")
+        if currency not in result:
+            result.append(currency)
+    return result
+
+
+async def get_nowpayments_currencies(db):
+    configured = await get_setting(db, "nowpayments_pay_currencies", "")
+    if not configured:
+        configured = await get_setting(db, "nowpayments_pay_currency", NOWPAYMENTS_PAY_CURRENCY)
+    try:
+        currencies = normalize_nowpayments_currencies(configured)
+    except ValueError:
+        currencies = []
+    return currencies or [NOWPAYMENTS_PAY_CURRENCY]
+
+
 async def nowpayments_create_payment(api_key: str, amount_usd: float, order_id: str, pay_currency: str = None, description: str = "شارژ کیف پول"):
     pay_currency = (pay_currency or NOWPAYMENTS_PAY_CURRENCY).strip().lower()
+    if not re.fullmatch(r"[a-z0-9]+", pay_currency):
+        raise ValueError("کد ارز پرداخت باید فقط شامل حروف و اعداد باشد؛ چند ارز را جداگانه انتخاب کنید.")
     async with httpx.AsyncClient(timeout=20) as client:
         r = await client.post(
             f"{NOWPAYMENTS_API}/payment",
@@ -2871,26 +2900,24 @@ async def wallet_charge_oxapay(call: CallbackQuery, state: FSMContext):
     await call.answer()
 
 
-@router.callback_query(F.data == "chg_nowpayments")
-async def wallet_charge_nowpayments(call: CallbackQuery, state: FSMContext):
+async def create_wallet_nowpayments_invoice(call: CallbackQuery, state: FSMContext, pay_currency: str):
     data = await state.get_data()
     amount = data.get("amount")
     async with aiosqlite.connect(DB_PATH) as db:
         nowpayments_key = await get_setting(db, "nowpayments_api_key")
-        pay_currency = await get_setting(db, "nowpayments_pay_currency", NOWPAYMENTS_PAY_CURRENCY)
     if not amount or not nowpayments_key:
         await call.answer("خطا در دریافت اطلاعات، دوباره تلاش کنید.", show_alert=True)
         return
-    order_id = f"w{call.from_user.id}{int(datetime.utcnow().timestamp())}"
     try:
-        payment_id, pay_address, pay_amount, pay_currency = await nowpayments_create_payment(
-            nowpayments_key, amount, order_id, pay_currency
+        payment_id, pay_address, pay_amount, returned_currency = await nowpayments_create_payment(
+            nowpayments_key, amount,
+            f"w{call.from_user.id}{int(datetime.utcnow().timestamp())}",
+            pay_currency
         )
     except Exception as e:
         await call.message.answer(
             f"❌ خطا در ساخت فاکتور پرداخت: {e}\n\n"
-            "این خطا معمولاً یعنی ارز انتخاب‌شده در حساب NOWPayments شما فعال نیست. "
-            "ادمین می‌تواند از بخش «💠 NOWPayments» در پنل ادمین، ارز پرداخت را تغییر دهد."
+            "کد ارز باید در حساب NOWPayments فعال باشد. از بخش تنظیمات درگاه، فهرست ارزهای فعال را بررسی کنید."
         )
         await call.answer()
         return
@@ -2903,13 +2930,47 @@ async def wallet_charge_nowpayments(call: CallbackQuery, state: FSMContext):
     await state.clear()
     await call.message.edit_text(
         f"برای شارژ {fmt_price(amount)} دقیقاً مبلغ زیر را به آدرس زیر واریز کنید:\n\n"
-        f"💰 مبلغ: <code>{html.escape(str(pay_amount))} {html.escape(str(pay_currency).upper())}</code>\n"
+        f"💰 مبلغ: <code>{html.escape(str(pay_amount))} {html.escape(str(returned_currency).upper())}</code>\n"
         f"📥 آدرس: <code>{html.escape(str(pay_address))}</code>\n\n"
         "⚠️ فقط دقیقاً همین مبلغ و همین ارز را ارسال کنید.\n"
         "بعد از واریز و تایید شبکه، ظرف چند دقیقه به‌صورت خودکار به کیف پول شما اضافه می‌شود.",
         parse_mode=ParseMode.HTML,
     )
     await call.answer()
+
+
+@router.callback_query(F.data == "chg_nowpayments")
+async def wallet_charge_nowpayments(call: CallbackQuery, state: FSMContext):
+    async with aiosqlite.connect(DB_PATH) as db:
+        nowpayments_key = await get_setting(db, "nowpayments_api_key")
+        currencies = await get_nowpayments_currencies(db)
+    if not nowpayments_key:
+        await call.answer("درگاه NOWPayments فعال نیست.", show_alert=True)
+        return
+    if len(currencies) == 1:
+        await create_wallet_nowpayments_invoice(call, state, currencies[0])
+        return
+    rows = [
+        [InlineKeyboardButton(text=f"💠 {currency.upper()}", callback_data=f"chg_now_cur_{currency}")]
+        for currency in currencies
+    ]
+    rows.append([InlineKeyboardButton(text="🔙 بازگشت", callback_data="back_main")])
+    await call.message.answer("ارز مورد نظر برای پرداخت را انتخاب کنید:", reply_markup=InlineKeyboardMarkup(inline_keyboard=rows))
+    await call.answer()
+
+
+@router.callback_query(F.data.startswith("chg_now_cur_"))
+async def wallet_charge_nowpayments_choose_currency(call: CallbackQuery, state: FSMContext):
+    currency = call.data.removeprefix("chg_now_cur_").strip().lower()
+    if not re.fullmatch(r"[a-z0-9]+", currency):
+        await call.answer("کد ارز نامعتبر است.", show_alert=True)
+        return
+    async with aiosqlite.connect(DB_PATH) as db:
+        currencies = await get_nowpayments_currencies(db)
+    if currency not in currencies:
+        await call.answer("این ارز در تنظیمات درگاه فعال نیست؛ دوباره انتخاب کنید.", show_alert=True)
+        return
+    await create_wallet_nowpayments_invoice(call, state, currency)
 
 
 @router.callback_query(F.data == "chg_manual")
@@ -5928,8 +5989,9 @@ async def adm_nowpayments_menu(call: CallbackQuery):
         return
     async with aiosqlite.connect(DB_PATH) as db:
         key = await get_setting(db, "nowpayments_api_key")
-        pay_currency = await get_setting(db, "nowpayments_pay_currency", NOWPAYMENTS_PAY_CURRENCY)
+        currencies = await get_nowpayments_currencies(db)
     status = f"فعال (...{key[-4:]})" if key else "غیرفعال"
+    currency_label = ", ".join(c.upper() for c in currencies)
     kb = InlineKeyboardMarkup(
         inline_keyboard=[
             [InlineKeyboardButton(text="✏️ تنظیم / تغییر API Key", callback_data="now_set")],
@@ -5941,7 +6003,7 @@ async def adm_nowpayments_menu(call: CallbackQuery):
     )
     await call.message.edit_text(
         f"💠 درگاه پرداخت ارز دیجیتال (NOWPayments)\n\nوضعیت فعلی: {status}\n"
-        f"ارز پرداخت فعلی: {pay_currency.upper()}\n\n"
+        f"ارزهای پرداخت مشتری: {currency_label}\n\n"
         "کاربران مبلغ را به آدرس تولیدشده واریز می‌کنند و ربات به‌صورت خودکار وضعیت را چک و کیف پول را شارژ می‌کند.\n"
         "API Key را از پنل NOWPayments (بخش Payment Settings) بگیرید.\n\n"
         "⚠️ اگر خطای «400 Bad Request» می‌گیرید، یعنی ارز انتخابی در حساب شما فعال نیست — "
@@ -5957,18 +6019,25 @@ async def adm_nowpayments_currency_start(call: CallbackQuery, state: FSMContext)
         return
     await state.set_state(AdminNowpaymentsCurrency.waiting)
     await call.message.answer(
-        "کد ارز پرداخت را وارد کنید (مثلاً usdttrc20 برای تتر-ترون، usdterc20 برای تتر-اتریوم، btc، trx و ...):"
+        "کد ارزهای پرداخت را با کاما جدا کنید؛ مثلاً: trx,usdtbsc یا usdttrc20,btc"
     )
     await call.answer()
 
 
 @router.message(AdminNowpaymentsCurrency.waiting)
 async def adm_nowpayments_currency_save(message: Message, state: FSMContext):
-    currency = message.text.strip().lower()
+    try:
+        currencies = normalize_nowpayments_currencies(message.text)
+        if not currencies:
+            raise ValueError("حداقل یک کد ارز وارد کنید.")
+    except ValueError as exc:
+        await message.answer(f"❌ {exc}\nمثال: trx,usdtbsc")
+        return
     async with aiosqlite.connect(DB_PATH) as db:
-        await set_setting(db, "nowpayments_pay_currency", currency)
+        await set_setting(db, "nowpayments_pay_currencies", ",".join(currencies))
+        await set_setting(db, "nowpayments_pay_currency", currencies[0])
     await state.clear()
-    await message.answer(f"✅ ارز پرداخت NOWPayments روی {currency.upper()} تنظیم شد.")
+    await message.answer("✅ ارزهای پرداخت NOWPayments ذخیره شدند: " + ", ".join(c.upper() for c in currencies))
 
 
 @router.callback_query(F.data == "now_list_currencies")
