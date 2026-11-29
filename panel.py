@@ -1133,11 +1133,11 @@ async def ips_set_owner(request: Request):
 def server_action_buttons(server_id: int, deletion_pending_reason: str = "") -> str:
     if deletion_pending_reason:
         delete_button = (
-            f"<a class='btn small green' href='/servers/{server_id}/delete-approve'>✅ تأیید حذف</a>"
+            f"<form class='inline' method='post' action='/servers/{server_id}/delete-approve'><button class='btn small green' type='submit'>✅ تأیید حذف</button></form>"
             f"<a class='btn small gray' href='/servers/{server_id}/renew'>⏳ تمدید</a>"
         )
         if "درخواست حذف از پنل" in deletion_pending_reason:
-            delete_button += f"<a class='btn small gray' href='/servers/{server_id}/delete-cancel'>لغو درخواست</a>"
+            delete_button += f"<form class='inline' method='post' action='/servers/{server_id}/delete-cancel'><button class='btn small gray' type='submit'>لغو درخواست</button></form>"
     else:
         delete_button = (
             f"<form class='inline' method='post' action='/servers/{server_id}/action/del'>"
@@ -1372,7 +1372,7 @@ async def server_action_do(request: Request, server_id: int, action: str):
     return RedirectResponse(referer, status_code=303)
 
 
-@app.get("/servers/{server_id}/delete-approve")
+@app.post("/servers/{server_id}/delete-approve")
 async def server_delete_approve(request: Request, server_id: int):
     if not get_session(request):
         return RedirectResponse("/login")
@@ -1394,7 +1394,7 @@ async def server_delete_approve(request: Request, server_id: int):
     return RedirectResponse("/servers?deleted=1", status_code=303)
 
 
-@app.get("/servers/{server_id}/delete-cancel")
+@app.post("/servers/{server_id}/delete-cancel")
 async def server_delete_cancel(request: Request, server_id: int):
     if not get_session(request):
         return RedirectResponse("/login")
