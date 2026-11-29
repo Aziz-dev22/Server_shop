@@ -918,8 +918,8 @@ async def ips_page(request: Request):
         local_rows = await (await db.execute("SELECT provider_id,hetzner_id,id,user_id,name FROM servers WHERE provider_type='hetzner'")).fetchall()
         owner_rows = await (await db.execute("SELECT provider_id,ip_id,user_id FROM ip_ownership")).fetchall()
         user_rows = await (await db.execute("SELECT telegram_id,full_name,username,email FROM users")).fetchall()
-    local_by_remote = {(int(r[0] or 0), str(r[1])): r for r in local_rows if r[1] is not None}
-    local_by_remote_id = {str(r[1]): r for r in local_rows if r[1] is not None}
+    # Hetzner server IDs are scoped to an API account; never match by remote ID alone.
+    local_by_remote = {(int(r[0] or 0), str(r[1])): r for r in local_rows if r[0] is not None and r[1] is not None}
     manual_owners = {(int(r[0]), str(r[1])): r[2] for r in owner_rows}
     users = {str(r[0]): (r[1] or r[2] or r[3] or "") for r in user_rows}
     chosen = [a for a in accounts if not selected_pid or str(a[0]) == selected_pid]
@@ -967,7 +967,7 @@ async def ips_page(request: Request):
             ip_id = item.get("id")
             assignee_id = item.get("assignee_id")
             assigned_server = server_by_id.get(str(assignee_id)) if assignee_id is not None and item.get("assignee_type") == "server" else None
-            local = (local_by_remote.get((int(provider_id), str(assignee_id))) or local_by_remote_id.get(str(assignee_id))) if assignee_id is not None else None
+            local = local_by_remote.get((int(provider_id), str(assignee_id))) if assignee_id is not None else None
             manual_owner = manual_owners.get((int(provider_id), str(ip_id))) if ip_id is not None else None
             owner_id = manual_owner if manual_owner is not None else (local[3] if local and local[3] is not None else None)
             owner_label = f'{owner_id} · {esc(users.get(str(owner_id), ""))}' if owner_id is not None else "بدون مالک"
@@ -1119,6 +1119,9 @@ async def ips_set_owner(request: Request):
         if user_id is None:
             await db.execute("DELETE FROM ip_ownership WHERE provider_id=? AND ip_id=?", (provider_id, ip_id))
         else:
+            exists = await (await db.execute("SELECT 1 FROM users WHERE telegram_id=?", (user_id,))).fetchone()
+            if not exists:
+                return RedirectResponse("/ips?pid=" + str(provider_id) + "&err=" + urllib.parse.quote("شناسه مالک در کاربران فروشگاه ثبت نشده است."), status_code=303)
             await db.execute("INSERT INTO ip_ownership(provider_id,ip_id,user_id,updated_at) VALUES(?,?,?,?) ON CONFLICT(provider_id,ip_id) DO UPDATE SET user_id=excluded.user_id,updated_at=excluded.updated_at", (provider_id, ip_id, user_id, datetime.utcnow().isoformat()))
         await db.commit()
     return RedirectResponse("/ips?pid=" + str(provider_id) + "&ok=" + urllib.parse.quote("مالکیت IP ذخیره شد."), status_code=303)
