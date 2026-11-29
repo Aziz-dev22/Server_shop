@@ -2856,6 +2856,10 @@ async def wallet_charge_amount(message: Message, state: FSMContext):
     async with aiosqlite.connect(DB_PATH) as db:
         oxapay_key = await get_setting(db, "oxapay_api_key")
         nowpayments_key = await get_setting(db, "nowpayments_api_key")
+        # Persist the amount independently of FSM memory so the currency-selection
+        # callback still works if the bot process/FSM state is refreshed.
+        await set_setting(db, f"pending_now_wallet_amount_{message.from_user.id}",
+                          f"{amount}|{int(datetime.utcnow().timestamp())}")
     kb_rows = []
     if oxapay_key:
         kb_rows.append([InlineKeyboardButton(text="💠 پرداخت خودکار ارزی (OxaPay)", callback_data="chg_oxapay")])
@@ -2905,8 +2909,19 @@ async def create_wallet_nowpayments_invoice(call: CallbackQuery, state: FSMConte
     amount = data.get("amount")
     async with aiosqlite.connect(DB_PATH) as db:
         nowpayments_key = await get_setting(db, "nowpayments_api_key")
-    if not amount or not nowpayments_key:
-        await call.answer("خطا در دریافت اطلاعات، دوباره تلاش کنید.", show_alert=True)
+        pending = await get_setting(db, f"pending_now_wallet_amount_{call.from_user.id}", "")
+    if not amount and pending:
+        try:
+            saved_amount, saved_at = pending.split("|", 1)
+            if int(datetime.utcnow().timestamp()) - int(saved_at) <= 1800:
+                amount = float(saved_amount)
+        except (ValueError, TypeError):
+            amount = None
+    if not amount:
+        await call.answer("مبلغ شارژ پیدا نشد یا منقضی شده است. لطفاً از کیف پول دوباره فرایند شارژ را شروع کنید.", show_alert=True)
+        return
+    if not nowpayments_key:
+        await call.answer("کلید API درگاه NOWPayments تنظیم نشده است. با مدیر فروشگاه تماس بگیرید.", show_alert=True)
         return
     try:
         payment_id, pay_address, pay_amount, returned_currency = await nowpayments_create_payment(
@@ -2927,6 +2942,7 @@ async def create_wallet_nowpayments_invoice(call: CallbackQuery, state: FSMConte
             (call.from_user.id, amount, "nowpayments", str(payment_id), datetime.utcnow().isoformat()),
         )
         await db.commit()
+        await set_setting(db, f"pending_now_wallet_amount_{call.from_user.id}", "")
     await state.clear()
     await call.message.edit_text(
         f"برای شارژ {fmt_price(amount)} دقیقاً مبلغ زیر را به آدرس زیر واریز کنید:\n\n"
