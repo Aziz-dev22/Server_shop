@@ -2095,15 +2095,23 @@ async def wallet_request_approve(request: Request, req_id: int):
             )
             if changed.rowcount == 1:
                 credited_user, credited_amount = row[0], float(row[1] or 0)
-                await db.execute(
-                    "UPDATE users SET balance=balance+? WHERE telegram_id=?",
-                    (credited_amount, credited_user),
-                )
-                await db.execute(
-                    "INSERT INTO wallet_transactions(user_id,amount_usd,kind,reference,created_at) VALUES(?,?,?,?,?)",
-                    (credited_user, credited_amount, "manual_topup", f"wallet-request-{req_id}", datetime.utcnow().isoformat()),
-                )
-                await db.commit()
+                if credited_amount <= 0:
+                    await db.rollback()
+                    credited_user = None
+                else:
+                    user_update = await db.execute(
+                        "UPDATE users SET balance=balance+? WHERE telegram_id=?",
+                        (credited_amount, credited_user),
+                    )
+                    if user_update.rowcount != 1:
+                        await db.rollback()
+                        credited_user = None
+                    else:
+                        await db.execute(
+                            "INSERT INTO wallet_transactions(user_id,amount_usd,kind,reference,created_at) VALUES(?,?,?,?,?)",
+                            (credited_user, credited_amount, "manual_topup", f"wallet-request-{req_id}", datetime.utcnow().isoformat()),
+                        )
+                        await db.commit()
             else:
                 await db.rollback()
         else:
