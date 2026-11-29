@@ -2196,7 +2196,9 @@ async def settings_page(request: Request):
     async with aiosqlite.connect(DB_PATH) as db:
         oxa_key = await core.get_setting(db, "oxapay_api_key")
         now_key = await core.get_setting(db, "nowpayments_api_key")
-        now_currency = await core.get_setting(db, "nowpayments_pay_currency", core.NOWPAYMENTS_PAY_CURRENCY)
+        now_currencies = await core.get_setting(db, "nowpayments_pay_currencies", "")
+        if not now_currencies:
+            now_currencies = await core.get_setting(db, "nowpayments_pay_currency", core.NOWPAYMENTS_PAY_CURRENCY)
         addr = await core.get_setting(db, "manual_address", "")
     ok = request.query_params.get("ok")
     active_currencies = request.query_params.get("currencies")
@@ -2227,8 +2229,8 @@ async def settings_page(request: Request):
       <form method="post" action="/settings/nowpayments">
         <label>API Key</label>
         <input name="key" value="{esc(now_key or '')}">
-        <label>کد ارز پرداخت (مثلاً usdttrc20، usdterc20، btc، trx)</label>
-        <input name="currency" value="{esc(now_currency or '')}">
+        <label>کد ارزهای پرداخت (با کاما جدا کنید؛ مثلاً trx,usdtbsc)</label>
+        <input name="currencies" value="{esc(now_currencies or '')}" placeholder="trx,usdtbsc">
         <button class="btn" type="submit">ذخیره</button>
       </form>
       <a class="btn gray small" href="/settings/nowpayments/currencies" style="margin-top:4px;">📋 مشاهده ارزهای فعال حساب من</a>
@@ -2279,11 +2281,23 @@ async def settings_nowpayments(request: Request):
     if not sess:
         return RedirectResponse("/login")
     form = await request.form()
+    raw_currencies = str(form.get("currencies", "")).strip().lower()
+    currencies = []
+    for item in raw_currencies.split(","):
+        currency = item.strip()
+        if not currency:
+            continue
+        if not currency.isascii() or not currency.isalnum():
+            return RedirectResponse("/settings?cur_err=" + urllib.parse.quote("کد ارز نامعتبر است؛ فقط حروف و اعداد و جداکننده کاما مجاز است."), status_code=303)
+        if currency not in currencies:
+            currencies.append(currency)
+    if not currencies:
+        return RedirectResponse("/settings?cur_err=" + urllib.parse.quote("حداقل یک کد ارز وارد کنید."), status_code=303)
     async with aiosqlite.connect(DB_PATH) as db:
         await core.set_setting(db, "nowpayments_api_key", str(form.get("key", "")).strip())
-        currency = str(form.get("currency", "")).strip().lower()
-        if currency:
-            await core.set_setting(db, "nowpayments_pay_currency", currency)
+        await core.set_setting(db, "nowpayments_pay_currencies", ",".join(currencies))
+        # Keep the legacy single-currency key synchronized for older installations/code paths.
+        await core.set_setting(db, "nowpayments_pay_currency", currencies[0])
     return RedirectResponse("/settings?ok=1", status_code=303)
 
 
