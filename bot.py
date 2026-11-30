@@ -1171,13 +1171,18 @@ class HetznerAPI:
     async def delete_primary_ip(self, primary_ip_id):
         return await self._delete(f"/primary_ips/{primary_ip_id}")
 
-    async def create_primary_ip(self, name, ip_type, location, assignee_id=None):
-        # Hetzner removed the deprecated `datacenter` request field in July 2026.
-        # Primary IPs must now be created with the location slug (e.g. nbg1).
-        payload = {"type": ip_type, "name": name, "location": location}
+    async def create_primary_ip(self, name, ip_type, location=None, assignee_id=None):
+        # Hetzner API requires mutually exclusive placement modes:
+        # - assigned at creation: assignee_type + assignee_id (omit location)
+        # - unassigned at creation: location (omit assignee fields)
+        payload = {"type": ip_type, "name": name}
         if assignee_id is not None:
             payload["assignee_type"] = "server"
-            payload["assignee_id"] = assignee_id
+            payload["assignee_id"] = int(assignee_id)
+        else:
+            if not location:
+                raise ValueError("Hetzner Primary IP creation requires a location when no assignee is provided.")
+            payload["location"] = location
         data = await self._post("/primary_ips", json=payload)
         return data["primary_ip"]
 
