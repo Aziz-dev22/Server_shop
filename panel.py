@@ -1273,7 +1273,7 @@ async def server_ipv6_auto_panel(request: Request, server_id: int):
         return RedirectResponse(f"/servers/{server_id}/ip?ok=auto", status_code=303)
     except Exception as exc:
         core.logger.exception("IPv6 auto allocation failed for server %s", server_id)
-        return RedirectResponse(f"/servers/{server_id}/ipv6?err=" + urllib.parse.quote(str(exc)[:160]), status_code=303)
+        return RedirectResponse(f"/servers/{server_id}/ip?err=" + urllib.parse.quote(str(exc)[:160]), status_code=303)
 
 
 @app.get("/servers/{server_id}/usage", response_class=HTMLResponse)
