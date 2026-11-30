@@ -98,6 +98,10 @@ async def universal_fsm_cancel(message: Message, state: FSMContext):
     await message.answer("❌ عملیات لغو شد. به منوی اصلی برگشتید.", reply_markup=main_menu_kb(is_admin(message.from_user.id)))
 
 
+class ServerIPv6Manual(StatesGroup):
+    waiting_config = State()
+
+
 class AdminSupportSettings(StatesGroup):
     waiting_id = State()
     waiting_message = State()
@@ -150,6 +154,14 @@ CREATE TABLE IF NOT EXISTS servers (
     created_at TEXT
 );
 
+CREATE TABLE IF NOT EXISTS server_ipv6 (
+ id INTEGER PRIMARY KEY AUTOINCREMENT, server_id INTEGER NOT NULL UNIQUE,
+ provider_type TEXT NOT NULL DEFAULT 'hetzner', primary_ip_id INTEGER,
+ address TEXT NOT NULL DEFAULT '', cidr TEXT DEFAULT '', gateway TEXT DEFAULT '',
+ mode TEXT NOT NULL DEFAULT 'auto', status TEXT NOT NULL DEFAULT 'pending',
+ notes TEXT DEFAULT '', updated_by INTEGER, updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_server_ipv6_server ON server_ipv6(server_id);
 CREATE TABLE IF NOT EXISTS orders (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     user_id INTEGER,
@@ -3847,6 +3859,7 @@ def server_actions_kb(server_id: int, back_callback: str = "my_servers_list", re
         [InlineKeyboardButton(text="▶️ روشن", callback_data=f"sv_on_{server_id}"), InlineKeyboardButton(text="⏹ خاموش", callback_data=f"sv_off_{server_id}"), InlineKeyboardButton(text="🔄 ریبوت", callback_data=f"sv_reboot_{server_id}")],
         [InlineKeyboardButton(text="🔑 تغییر پسورد", callback_data=f"sv_pass_{server_id}"), InlineKeyboardButton(text="🛠 نصب مجدد", callback_data=f"sv_rebuild_{server_id}")],
         [InlineKeyboardButton(text="🌐 تغییر IP", callback_data=f"sv_ipchange_{server_id}"), InlineKeyboardButton(text="⏳ تمدید", callback_data=f"sv_renew_{server_id}")],
+        [InlineKeyboardButton(text="🌐 مدیریت IPv6", callback_data=f"sv6_menu_{server_id}")],
         *([[InlineKeyboardButton(text="🛠 تمدید مدیریتی (۱/۳/۷/۳۰ روز)", callback_data=f"admsvrenew_{server_id}")]] if back_callback == "adm_servers" else []),
         [InlineKeyboardButton(text="📊 نمایش زمان و حجم", callback_data=f"svstats_{server_id}")],
         [delete_button],
@@ -4231,6 +4244,104 @@ async def server_stats_sync(call: CallbackQuery):
     await call.message.edit_text("📊 آمار زمان و حجم سرور\nاطلاعات به‌روزرسانی شد:", reply_markup=kb)
     await call.answer("✅ همگام‌سازی انجام شد")
 
+
+
+@router.callback_query(F.data.startswith("sv6_menu_"))
+async def server_ipv6_menu(call: CallbackQuery):
+    try: sid = int(call.data.rsplit("_", 1)[1])
+    except ValueError:
+        await call.answer("شناسه نامعتبر است.", show_alert=True); return
+    async with aiosqlite.connect(DB_PATH) as db:
+        row = await (await db.execute("SELECT user_id,name FROM servers WHERE id=?", (sid,))).fetchone()
+        saved = await (await db.execute("SELECT address,cidr,gateway,mode,status FROM server_ipv6 WHERE server_id=?", (sid,))).fetchone()
+    if not row or (row[0] != call.from_user.id and not is_admin(call.from_user.id)):
+        await call.answer("دسترسی ندارید.", show_alert=True); return
+    info = "IPv6 ثبت نشده است."
+    if saved: info = f"IPv6: {saved[0]}\\nPrefix: {saved[1] or '—'}\\nGateway: {saved[2] or '—'}\\nروش: {saved[3]}\\nوضعیت: {saved[4]}"
+    buttons = [[InlineKeyboardButton(text="⚡ دریافت IPv6 از Hetzner", callback_data=f"sv6_auto_{sid}")],
+               [InlineKeyboardButton(text="✍️ ثبت دستی IPv6", callback_data=f"sv6_manual_{sid}")],
+               [InlineKeyboardButton(text="🔙 بازگشت", callback_data=f"svshow_{sid}")]]
+    await call.message.edit_text(f"🌐 مدیریت IPv6 سرور «{row[1] or sid}»\\n\\n{info}\\n\\nثبت دستی فقط اطلاعات را ذخیره می‌کند؛ اعمال در سیستم‌عامل به تنظیم شبکه/SSH نیاز دارد.", reply_markup=InlineKeyboardMarkup(inline_keyboard=buttons))
+    await call.answer()
+
+
+@router.callback_query(F.data.startswith("sv6_auto_"))
+async def server_ipv6_auto(call: CallbackQuery):
+    try: sid = int(call.data.rsplit("_", 1)[1])
+    except ValueError:
+        await call.answer("شناسه نامعتبر است.", show_alert=True); return
+    async with aiosqlite.connect(DB_PATH) as db:
+        row = await (await db.execute("SELECT user_id,hetzner_id,provider_type FROM servers WHERE id=?", (sid,))).fetchone()
+        token = await get_token_for_server(db, sid, row[2] or "hetzner") if row else None
+        saved = await (await db.execute("SELECT primary_ip_id,address FROM server_ipv6 WHERE server_id=?", (sid,))).fetchone()
+    if not row or (row[0] != call.from_user.id and not is_admin(call.from_user.id)):
+        await call.answer("دسترسی ندارید.", show_alert=True); return
+    if (row[2] or "hetzner") != "hetzner" or not row[1] or not token:
+        await call.answer("تخصیص خودکار فعلاً فقط برای سرور Hetzner پشتیبانی می‌شود.", show_alert=True); return
+    if saved and saved[0]:
+        await call.answer(f"IPv6 ثبت‌شده: {saved[1]}", show_alert=True); return
+    await call.answer("در حال تخصیص IPv6…")
+    try:
+        api = make_provider_api("hetzner", token)
+        live = await api.get_server(row[1])
+        current = ((live.get("public_net") or {}).get("ipv6") or {})
+        if current.get("ip"): address, ip_id = str(current["ip"]), current.get("id")
+        else:
+            loc = (live.get("location") or {}).get("name")
+            if not loc: raise RuntimeError("مکان سرور از Hetzner دریافت نشد.")
+            primary = await api.create_primary_ip(f"ipv6-s{row[1]}-{secrets.token_hex(3)}", "ipv6", loc, int(row[1]))
+            address, ip_id = str(primary.get("ip") or ""), primary.get("id")
+            if not address or not ip_id: raise RuntimeError("پاسخ IPv6 هتزنر ناقص بود.")
+        async with aiosqlite.connect(DB_PATH) as db:
+            await db.execute("""INSERT INTO server_ipv6(server_id,provider_type,primary_ip_id,address,mode,status,updated_by,updated_at)
+                VALUES(?,?,?,?,'auto','attached',?,?) ON CONFLICT(server_id) DO UPDATE SET primary_ip_id=excluded.primary_ip_id,address=excluded.address,mode='auto',status='attached',updated_by=excluded.updated_by,updated_at=excluded.updated_at""",
+                (sid,"hetzner",ip_id,address,call.from_user.id,datetime.utcnow().isoformat()))
+            await db.commit()
+        await call.message.edit_text(f"✅ IPv6 از Hetzner تخصیص/شناسایی شد.\\nآدرس: {address}", reply_markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="مدیریت IPv6",callback_data=f"sv6_menu_{sid}")],[InlineKeyboardButton(text="جزئیات سرور",callback_data=f"svshow_{sid}")]]))
+    except Exception as exc:
+        await call.message.answer(f"❌ تخصیص IPv6 ناموفق بود: {str(exc)[:500]}")
+
+
+@router.callback_query(F.data.startswith("sv6_manual_"))
+async def server_ipv6_manual_start(call: CallbackQuery, state: FSMContext):
+    try: sid = int(call.data.rsplit("_", 1)[1])
+    except ValueError:
+        await call.answer("شناسه نامعتبر است.", show_alert=True); return
+    async with aiosqlite.connect(DB_PATH) as db:
+        row = await (await db.execute("SELECT user_id FROM servers WHERE id=?", (sid,))).fetchone()
+    if not row or (row[0] != call.from_user.id and not is_admin(call.from_user.id)):
+        await call.answer("دسترسی ندارید.", show_alert=True); return
+    await state.set_state(ServerIPv6Manual.waiting_config)
+    await state.update_data(ipv6_server_id=sid)
+    await call.message.answer("IPv6 | Prefix | Gateway را ارسال کنید.\\nمثال: 2001:db8::10 | 64 | 2001:db8::1\\nثبت دستی اطلاعات را ذخیره می‌کند؛ فعال‌سازی داخل OS نیازمند تنظیم شبکه/SSH است. /cancel برای لغو")
+    await call.answer()
+
+
+@router.message(ServerIPv6Manual.waiting_config)
+async def server_ipv6_manual_save(message: Message, state: FSMContext):
+    import ipaddress
+    data = await state.get_data()
+    sid = int(data.get("ipv6_server_id") or 0)
+    parts = [x.strip() for x in (message.text or "").split("|")]
+    if len(parts) != 3:
+        await message.answer("فرمت: IPv6 | Prefix | Gateway"); return
+    try:
+        address = str(ipaddress.IPv6Address(parts[0]))
+        prefix = int(parts[1])
+        gateway = str(ipaddress.IPv6Address(parts[2]))
+        if not 0 <= prefix <= 128: raise ValueError("prefix")
+    except Exception:
+        await message.answer("آدرس/Gateway نامعتبر است یا Prefix باید 0 تا 128 باشد."); return
+    async with aiosqlite.connect(DB_PATH) as db:
+        owner = await (await db.execute("SELECT user_id FROM servers WHERE id=?", (sid,))).fetchone()
+        if not owner or (owner[0] != message.from_user.id and not is_admin(message.from_user.id)):
+            await state.clear(); await message.answer("دسترسی ندارید."); return
+        await db.execute("""INSERT INTO server_ipv6(server_id,provider_type,address,cidr,gateway,mode,status,updated_by,updated_at)
+            VALUES(?,'manual',?,?,?,'manual','configured',?,?) ON CONFLICT(server_id) DO UPDATE SET provider_type='manual',primary_ip_id=NULL,address=excluded.address,cidr=excluded.cidr,gateway=excluded.gateway,mode='manual',status='configured',updated_by=excluded.updated_by,updated_at=excluded.updated_at""",
+            (sid,address,str(prefix),gateway,message.from_user.id,datetime.utcnow().isoformat()))
+        await db.commit()
+    await state.clear()
+    await message.answer(f"✅ اطلاعات IPv6 ذخیره شد: {address}/{prefix}\\nGateway: {gateway}\\nبرای فعال‌سازی واقعی باید تنظیم شبکه سیستم‌عامل نیز اعمال شود.")
 
 @router.callback_query(F.data.startswith("svshow_"))
 async def show_server_details(call: CallbackQuery):
