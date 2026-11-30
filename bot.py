@@ -4278,8 +4278,6 @@ async def server_ipv6_auto(call: CallbackQuery):
         await call.answer("دسترسی ندارید.", show_alert=True); return
     if (row[2] or "hetzner") != "hetzner" or not row[1] or not token:
         await call.answer("تخصیص خودکار فعلاً فقط برای سرور Hetzner پشتیبانی می‌شود.", show_alert=True); return
-    if saved and saved[1]:
-        await call.answer(f"IPv6 ثبت‌شده: {saved[1]}", show_alert=True); return
     await call.answer("در حال تخصیص IPv6…")
     try:
         api = make_provider_api("hetzner", token)
