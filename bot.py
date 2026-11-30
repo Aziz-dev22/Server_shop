@@ -4259,10 +4259,9 @@ async def server_ipv6_menu(call: CallbackQuery):
         await call.answer("دسترسی ندارید.", show_alert=True); return
     info = "IPv6 ثبت نشده است."
     if saved: info = f"IPv6: {saved[0]}\\nPrefix: {saved[1] or '—'}\\nGateway: {saved[2] or '—'}\\nروش: {saved[3]}\\nوضعیت: {saved[4]}"
-    buttons = [[InlineKeyboardButton(text="⚡ دریافت IPv6 از Hetzner", callback_data=f"sv6_auto_{sid}")],
-               [InlineKeyboardButton(text="✍️ ثبت دستی IPv6", callback_data=f"sv6_manual_{sid}")],
+    buttons = [[InlineKeyboardButton(text="⚡ بررسی و اختصاص IPv6 از Hetzner", callback_data=f"sv6_auto_{sid}")],
                [InlineKeyboardButton(text="🔙 بازگشت", callback_data=f"svshow_{sid}")]]
-    await call.message.edit_text(f"🌐 مدیریت IPv6 سرور «{row[1] or sid}»\\n\\n{info}\\n\\nثبت دستی فقط اطلاعات را ذخیره می‌کند؛ اعمال در سیستم‌عامل به تنظیم شبکه/SSH نیاز دارد.", reply_markup=InlineKeyboardMarkup(inline_keyboard=buttons))
+    await call.message.edit_text(f"🌐 مدیریت IPv6 سرور «{row[1] or sid}»\\n\\n{info}\\n\\nاختصاص IPv6 مستقیماً از طریق API هتزنر انجام می‌شود؛ هیچ اتصال SSH یا تغییری داخل سیستم‌عامل انجام نمی‌شود.", reply_markup=InlineKeyboardMarkup(inline_keyboard=buttons))
     await call.answer()
 
 
@@ -4286,13 +4285,23 @@ async def server_ipv6_auto(call: CallbackQuery):
         api = make_provider_api("hetzner", token)
         live = await api.get_server(row[1])
         current = ((live.get("public_net") or {}).get("ipv6") or {})
-        if current.get("ip"): address, ip_id = str(current["ip"]), current.get("id")
+        if current.get("ip"):
+            # IPv6 پیش‌فرضی که همین حالا در شبکه Hetzner به سرور متصل است.
+            address, ip_id = str(current["ip"]), current.get("id")
         else:
+            # Hetzner فقط هنگام خاموش بودن سرور اجازه اختصاص Primary IPv6 می‌دهد.
+            if str(live.get("status") or "").lower() != "off":
+                raise RuntimeError("این سرور IPv6 فعال ندارد. برای اختصاص Primary IPv6 از طریق API، ابتدا سرور را از پنل Hetzner خاموش کنید و دوباره تلاش کنید.")
             loc = (live.get("location") or {}).get("name")
             if not loc: raise RuntimeError("مکان سرور از Hetzner دریافت نشد.")
             primary = await api.create_primary_ip(f"ipv6-s{row[1]}-{secrets.token_hex(3)}", "ipv6", loc, int(row[1]))
             address, ip_id = str(primary.get("ip") or ""), primary.get("id")
             if not address or not ip_id: raise RuntimeError("پاسخ IPv6 هتزنر ناقص بود.")
+            # تأیید اختصاص واقعی از پاسخ تازه سرور؛ رکورد دیتابیس به‌تنهایی ملاک نیست.
+            verified = await api.get_server(row[1])
+            assigned = ((verified.get("public_net") or {}).get("ipv6") or {})
+            if not assigned.get("ip"): raise RuntimeError("هتزنر IPv6 را ایجاد کرد اما اتصال آن به سرور تأیید نشد.")
+            address = str(assigned["ip"])
         async with aiosqlite.connect(DB_PATH) as db:
             await db.execute("""INSERT INTO server_ipv6(server_id,provider_type,primary_ip_id,address,mode,status,updated_by,updated_at)
                 VALUES(?,?,?,?,'auto','attached',?,?) ON CONFLICT(server_id) DO UPDATE SET primary_ip_id=excluded.primary_ip_id,address=excluded.address,mode='auto',status='attached',updated_by=excluded.updated_by,updated_at=excluded.updated_at""",
@@ -4302,47 +4311,6 @@ async def server_ipv6_auto(call: CallbackQuery):
     except Exception as exc:
         await call.message.answer(f"❌ تخصیص IPv6 ناموفق بود: {str(exc)[:500]}")
 
-
-@router.callback_query(F.data.startswith("sv6_manual_"))
-async def server_ipv6_manual_start(call: CallbackQuery, state: FSMContext):
-    try: sid = int(call.data.rsplit("_", 1)[1])
-    except ValueError:
-        await call.answer("شناسه نامعتبر است.", show_alert=True); return
-    async with aiosqlite.connect(DB_PATH) as db:
-        row = await (await db.execute("SELECT user_id FROM servers WHERE id=?", (sid,))).fetchone()
-    if not row or (row[0] != call.from_user.id and not is_admin(call.from_user.id)):
-        await call.answer("دسترسی ندارید.", show_alert=True); return
-    await state.set_state(ServerIPv6Manual.waiting_config)
-    await state.update_data(ipv6_server_id=sid)
-    await call.message.answer("IPv6 | Prefix | Gateway را ارسال کنید.\\nمثال: 2001:db8::10 | 64 | 2001:db8::1\\nثبت دستی اطلاعات را ذخیره می‌کند؛ فعال‌سازی داخل OS نیازمند تنظیم شبکه/SSH است. /cancel برای لغو")
-    await call.answer()
-
-
-@router.message(ServerIPv6Manual.waiting_config)
-async def server_ipv6_manual_save(message: Message, state: FSMContext):
-    import ipaddress
-    data = await state.get_data()
-    sid = int(data.get("ipv6_server_id") or 0)
-    parts = [x.strip() for x in (message.text or "").split("|")]
-    if len(parts) != 3:
-        await message.answer("فرمت: IPv6 | Prefix | Gateway"); return
-    try:
-        address = str(ipaddress.IPv6Address(parts[0]))
-        prefix = int(parts[1])
-        gateway = str(ipaddress.IPv6Address(parts[2]))
-        if not 0 <= prefix <= 128: raise ValueError("prefix")
-    except Exception:
-        await message.answer("آدرس/Gateway نامعتبر است یا Prefix باید 0 تا 128 باشد."); return
-    async with aiosqlite.connect(DB_PATH) as db:
-        owner = await (await db.execute("SELECT user_id FROM servers WHERE id=?", (sid,))).fetchone()
-        if not owner or (owner[0] != message.from_user.id and not is_admin(message.from_user.id)):
-            await state.clear(); await message.answer("دسترسی ندارید."); return
-        await db.execute("""INSERT INTO server_ipv6(server_id,provider_type,address,cidr,gateway,mode,status,updated_by,updated_at)
-            VALUES(?,'manual',?,?,?,'manual','configured',?,?) ON CONFLICT(server_id) DO UPDATE SET provider_type='manual',primary_ip_id=NULL,address=excluded.address,cidr=excluded.cidr,gateway=excluded.gateway,mode='manual',status='configured',updated_by=excluded.updated_by,updated_at=excluded.updated_at""",
-            (sid,address,str(prefix),gateway,message.from_user.id,datetime.utcnow().isoformat()))
-        await db.commit()
-    await state.clear()
-    await message.answer(f"✅ اطلاعات IPv6 ذخیره شد: {address}/{prefix}\\nGateway: {gateway}\\nبرای فعال‌سازی واقعی باید تنظیم شبکه سیستم‌عامل نیز اعمال شود.")
 
 @router.callback_query(F.data.startswith("svshow_"))
 async def show_server_details(call: CallbackQuery):
