@@ -407,6 +407,8 @@ async def init_db():
         if ADMIN_IDS:
             marks = ",".join("?" for _ in ADMIN_IDS)
             await db.execute(f"UPDATE servers SET is_admin_owned=1, is_protected=1 WHERE user_id IN ({marks}) AND COALESCE(source,'bot') != 'external'", ADMIN_IDS)
+            # سرورهایی که قبلاً توسط ادمین ساخته شده‌اند اما مالکیتشان به مشتری منتقل شده، دیگر محافظت ادمین نیستند.
+            await db.execute(f"UPDATE servers SET is_admin_owned=0, is_protected=0 WHERE user_id IS NOT NULL AND user_id NOT IN ({marks}) AND source IN ('admin','admin_transferred')", ADMIN_IDS)
         await db.execute("UPDATE servers SET is_protected=1 WHERE user_id IS NULL AND COALESCE(source,'bot') != 'external'")
         await db.execute("INSERT OR IGNORE INTO settings(key,value) VALUES('timezone','Asia/Tehran')")
         await db.execute("INSERT OR IGNORE INTO settings(key,value) VALUES('zarinpal_merchant_id','')")
@@ -3848,15 +3850,13 @@ def server_actions_kb(server_id: int, back_callback: str = "my_servers_list", re
     delete_button = (InlineKeyboardButton(text="🗑 حذف سرور خودم", callback_data=f"svadmin_del_{server_id}") if admin_owned else InlineKeyboardButton(text="🗑 درخواست حذف", callback_data=f"sv_del_{server_id}"))
     if restricted and back_callback != "adm_servers":
         return InlineKeyboardMarkup(inline_keyboard=[
-            [InlineKeyboardButton(text="🌐 مدیریت IPv6", callback_data=f"sv6_menu_{server_id}")],
             [InlineKeyboardButton(text="⏳ تمدید", callback_data=f"sv_renew_{server_id}"), delete_button],
             [InlineKeyboardButton(text="🔙 بازگشت به فهرست", callback_data=back_callback)],
         ])
     return InlineKeyboardMarkup(inline_keyboard=[
         [InlineKeyboardButton(text="▶️ روشن", callback_data=f"sv_on_{server_id}"), InlineKeyboardButton(text="⏹ خاموش", callback_data=f"sv_off_{server_id}"), InlineKeyboardButton(text="🔄 ریبوت", callback_data=f"sv_reboot_{server_id}")],
         [InlineKeyboardButton(text="🔑 تغییر پسورد", callback_data=f"sv_pass_{server_id}"), InlineKeyboardButton(text="🛠 نصب مجدد", callback_data=f"sv_rebuild_{server_id}")],
-        [InlineKeyboardButton(text="🌐 تغییر IP", callback_data=f"sv_ipchange_{server_id}"), InlineKeyboardButton(text="⏳ تمدید", callback_data=f"sv_renew_{server_id}")],
-        [InlineKeyboardButton(text="🌐 مدیریت IPv6", callback_data=f"sv6_menu_{server_id}")],
+        [InlineKeyboardButton(text="🌐 تغییر IP / IPv6", callback_data=f"sv_ipchange_{server_id}"), InlineKeyboardButton(text="⏳ تمدید", callback_data=f"sv_renew_{server_id}")],
         *([[InlineKeyboardButton(text="🛠 تمدید مدیریتی (۱/۳/۷/۳۰ روز)", callback_data=f"admsvrenew_{server_id}")]] if back_callback == "adm_servers" else []),
         [InlineKeyboardButton(text="📊 نمایش زمان و حجم", callback_data=f"svstats_{server_id}")],
         [delete_button],
@@ -4301,7 +4301,7 @@ async def server_ipv6_auto(call: CallbackQuery):
                 VALUES(?,?,?,?,'auto','attached',?,?) ON CONFLICT(server_id) DO UPDATE SET primary_ip_id=excluded.primary_ip_id,address=excluded.address,mode='auto',status='attached',updated_by=excluded.updated_by,updated_at=excluded.updated_at""",
                 (sid,"hetzner",ip_id,address,call.from_user.id,datetime.utcnow().isoformat()))
             await db.commit()
-        await call.message.edit_text(f"✅ IPv6 از Hetzner تخصیص/شناسایی شد.\\nآدرس: {address}", reply_markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="مدیریت IPv6",callback_data=f"sv6_menu_{sid}")],[InlineKeyboardButton(text="جزئیات سرور",callback_data=f"svshow_{sid}")]]))
+        await call.message.edit_text(f"✅ IPv6 از Hetzner تخصیص/شناسایی شد.\\nآدرس: {address}", reply_markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="بازگشت به سرور",callback_data=f"svshow_{sid}")]]))
     except Exception as exc:
         await call.message.answer(f"❌ تخصیص IPv6 ناموفق بود: {str(exc)[:500]}")
 
@@ -4647,15 +4647,17 @@ async def server_ipchange_start(call: CallbackQuery):
     cost_txt = "رایگان" if cost == 0 else fmt_price(cost)
     kb = InlineKeyboardMarkup(
         inline_keyboard=[
-            [InlineKeyboardButton(text=f"✅ تایید تغییر IP ({cost_txt})", callback_data=f"ipcf_{server_db_id}")],
-            [InlineKeyboardButton(text="🔙 انصراف", callback_data="back_main")],
+            [InlineKeyboardButton(text=f"🔁 تغییر IPv4 ({cost_txt})", callback_data=f"ipcf_{server_db_id}")],
+            [InlineKeyboardButton(text="⚡ بررسی و اختصاص IPv6", callback_data=f"sv6_auto_{server_db_id}")],
+            [InlineKeyboardButton(text="🔙 انصراف", callback_data=f"svshow_{server_db_id}")],
         ]
     )
     await call.message.answer(
-        f"سرور «{html.escape(row[2])}» را تاکنون {count} بار IP تغییر داده‌اید.\n"
-        f"دفعات رایگان: {free_count} بار برای هر سرور — بعد از آن هر بار {fmt_price(ip_price)}.\n"
-        f"هزینه این تغییر: {cost_txt}\n\n"
-        "⚠️ توجه: تغییر IP چند دقیقه طول می‌کشد و IP قبلی برای همیشه از بین می‌رود.",
+        f"مدیریت IP سرور «{html.escape(row[2])}»\\n"
+        f"تغییر IPv4: تاکنون {count} بار؛ سهمیه رایگان {free_count} بار و پس از آن {fmt_price(ip_price)}.\\n"
+        f"هزینه تغییر IPv4 در این نوبت: {cost_txt}.\\n\\n"
+        "از همین بخش می‌توانید IPv6 فعلی را بررسی کنید و در صورت نبود، درخواست اختصاص آن را بدهید.\\n"
+        "⚠️ تغییر IPv4 نیازمند خاموش بودن سرور است؛ برای اختصاص IPv6 جدید نیز ممکن است خاموش بودن سرور لازم باشد.",
         reply_markup=kb,
     )
 
@@ -5381,9 +5383,12 @@ async def admin_server_owner_save(message: Message, state: FSMContext):
             await message.answer("این کاربر در ربات ثبت نشده است. از او بخواهید ابتدا ربات را Start کند، سپس شناسه را دوباره بفرستید.")
             return
         old_owner = server[2]
+        target_is_admin = int(target_id in ADMIN_IDS)
         await db.execute(
-            "UPDATE servers SET user_id=?, source=CASE WHEN source IN ('external','external_assigned') THEN 'external_assigned' ELSE source END WHERE id=?",
-            (target_id, sid),
+            "UPDATE servers SET user_id=?, is_admin_owned=?, is_protected=?, "
+            "source=CASE WHEN source IN ('external','external_assigned') THEN 'external_assigned' "
+            "WHEN ?=1 THEN 'admin' ELSE 'admin_transferred' END WHERE id=?",
+            (target_id, target_is_admin, target_is_admin, target_is_admin, sid),
         )
         await db.commit()
     await state.clear()
