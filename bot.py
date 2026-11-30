@@ -98,10 +98,6 @@ async def universal_fsm_cancel(message: Message, state: FSMContext):
     await message.answer("❌ عملیات لغو شد. به منوی اصلی برگشتید.", reply_markup=main_menu_kb(is_admin(message.from_user.id)))
 
 
-class ServerIPv6Manual(StatesGroup):
-    waiting_config = State()
-
-
 class AdminSupportSettings(StatesGroup):
     waiting_id = State()
     waiting_message = State()
