@@ -1226,7 +1226,6 @@ async def server_ipv6_auto_panel(request: Request, server_id: int):
         saved = await (await db.execute("SELECT primary_ip_id FROM server_ipv6 WHERE server_id=?", (server_id,))).fetchone()
     if not row or not row[0] or not token or (row[1] or "hetzner") != "hetzner":
         return RedirectResponse(f"/servers/{server_id}/ipv6?err=provider", status_code=303)
-    if saved and saved[0]: return RedirectResponse(f"/servers/{server_id}/ipv6?err=exists", status_code=303)
     try:
         api = core.make_provider_api("hetzner", token)
         live = await api.get_server(row[0])
