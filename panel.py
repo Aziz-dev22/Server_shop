@@ -1212,12 +1212,8 @@ async def server_ipv6_page(request: Request, server_id: int):
     notice = '<div class="msg ok">عملیات ثبت شد.</div>' if ok else (f'<div class="msg error">{esc(err)}</div>' if err else "")
     details = (f"<p><b>IPv6:</b> {esc(saved[0])}<br><b>Prefix:</b> {esc(saved[1])}<br><b>Gateway:</b> {esc(saved[2])}<br><b>روش:</b> {esc(saved[3])}<br><b>وضعیت:</b> {esc(saved[4])}</p>" if saved else "<p>IPv6 ثبت نشده است.</p>")
     body = f"""<h1>🌐 مدیریت IPv6 · {esc(row[0])}</h1>{notice}<div class="card">{details}
-    <form method="post" action="/servers/{server_id}/ipv6/auto"><button class="btn" type="submit">⚡ دریافت/اتصال IPv6 خودکار از Hetzner</button></form></div>
-    <div class="card"><h3>ثبت دستی IPv6</h3><form method="post" action="/servers/{server_id}/ipv6/manual">
-    <label>IPv6</label><input name="address" required placeholder="2001:db8::10"><label>Prefix</label><input name="cidr" type="number" min="0" max="128" value="64" required>
-    <label>Gateway</label><input name="gateway" required placeholder="2001:db8::1"><label>یادداشت</label><textarea name="notes"></textarea>
-    <button class="btn" type="submit">ذخیره تنظیمات دستی</button></form>
-    <p>ثبت دستی اطلاعات را ذخیره می‌کند؛ برای اعمال در سیستم‌عامل، دسترسی SSH و پیکربندی امن شبکه لازم است.</p></div><a class="btn" href="/servers">بازگشت</a>"""
+    <p>ربات وضعیت IPv6 را مستقیماً از Hetzner می‌خواند و در صورت نبود IPv6، از طریق API برای سرور اختصاص می‌دهد. اتصال SSH یا تغییر تنظیمات سیستم‌عامل انجام نمی‌شود.</p>
+    <form method="post" action="/servers/{server_id}/ipv6/auto"><button class="btn" type="submit">⚡ بررسی و اختصاص IPv6 از Hetzner</button></form></div><a class="btn" href="/servers">بازگشت</a>"""
     return page("مدیریت IPv6", body, "/servers")
 
 
@@ -1235,13 +1231,20 @@ async def server_ipv6_auto_panel(request: Request, server_id: int):
         api = core.make_provider_api("hetzner", token)
         live = await api.get_server(row[0])
         current = ((live.get("public_net") or {}).get("ipv6") or {})
-        if current.get("ip"): address, ip_id = str(current["ip"]), current.get("id")
+        if current.get("ip"):
+            address, ip_id = str(current["ip"]), current.get("id")
         else:
+            if str(live.get("status") or "").lower() != "off":
+                raise RuntimeError("این سرور IPv6 فعال ندارد. برای اختصاص Primary IPv6 از طریق API، ابتدا سرور را از پنل Hetzner خاموش کنید و دوباره تلاش کنید.")
             loc = (live.get("location") or {}).get("name")
             if not loc: raise RuntimeError("مکان سرور از Hetzner دریافت نشد.")
             primary = await api.create_primary_ip(f"ipv6-s{row[0]}-{core.secrets.token_hex(3)}", "ipv6", loc, int(row[0]))
             address, ip_id = str(primary.get("ip") or ""), primary.get("id")
             if not address or not ip_id: raise RuntimeError("پاسخ IPv6 هتزنر ناقص بود.")
+            verified = await api.get_server(row[0])
+            assigned = ((verified.get("public_net") or {}).get("ipv6") or {})
+            if not assigned.get("ip"): raise RuntimeError("هتزنر IPv6 را ایجاد کرد اما اتصال آن به سرور تأیید نشد.")
+            address = str(assigned["ip"])
         async with aiosqlite.connect(DB_PATH) as db:
             await db.execute("""INSERT INTO server_ipv6(server_id,provider_type,primary_ip_id,address,mode,status,updated_at)
                 VALUES(?,?,?,?,'auto','attached',?) ON CONFLICT(server_id) DO UPDATE SET primary_ip_id=excluded.primary_ip_id,address=excluded.address,mode='auto',status='attached',updated_at=excluded.updated_at""",
@@ -1251,28 +1254,6 @@ async def server_ipv6_auto_panel(request: Request, server_id: int):
     except Exception as exc:
         core.logger.exception("IPv6 auto allocation failed for server %s", server_id)
         return RedirectResponse(f"/servers/{server_id}/ipv6?err=" + urllib.parse.quote(str(exc)[:160]), status_code=303)
-
-
-@app.post("/servers/{server_id}/ipv6/manual")
-async def server_ipv6_manual_panel(request: Request, server_id: int):
-    if not get_session(request): return RedirectResponse("/login")
-    import ipaddress
-    form = await request.form()
-    try:
-        address = str(ipaddress.IPv6Address(str(form.get("address","")).strip()))
-        gateway = str(ipaddress.IPv6Address(str(form.get("gateway","")).strip()))
-        cidr = int(form.get("cidr","64"))
-        if not 0 <= cidr <= 128: raise ValueError("prefix")
-    except Exception:
-        return RedirectResponse(f"/servers/{server_id}/ipv6?err=invalid", status_code=303)
-    async with aiosqlite.connect(DB_PATH) as db:
-        exists = await (await db.execute("SELECT id FROM servers WHERE id=?", (server_id,))).fetchone()
-        if not exists: return RedirectResponse("/servers", status_code=303)
-        await db.execute("""INSERT INTO server_ipv6(server_id,provider_type,address,cidr,gateway,mode,status,notes,updated_at)
-            VALUES(?,'manual',?,?,?,'manual','configured',?,?) ON CONFLICT(server_id) DO UPDATE SET provider_type='manual',primary_ip_id=NULL,address=excluded.address,cidr=excluded.cidr,gateway=excluded.gateway,mode='manual',status='configured',notes=excluded.notes,updated_at=excluded.updated_at""",
-            (server_id,address,str(cidr),gateway,str(form.get("notes") or "")[:500],datetime.utcnow().isoformat()))
-        await db.commit()
-    return RedirectResponse(f"/servers/{server_id}/ipv6?ok=manual", status_code=303)
 
 
 @app.get("/servers/{server_id}/usage", response_class=HTMLResponse)
