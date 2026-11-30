@@ -3852,6 +3852,7 @@ def server_actions_kb(server_id: int, back_callback: str = "my_servers_list", re
     delete_button = (InlineKeyboardButton(text="🗑 حذف سرور خودم", callback_data=f"svadmin_del_{server_id}") if admin_owned else InlineKeyboardButton(text="🗑 درخواست حذف", callback_data=f"sv_del_{server_id}"))
     if restricted and back_callback != "adm_servers":
         return InlineKeyboardMarkup(inline_keyboard=[
+            [InlineKeyboardButton(text="🌐 مدیریت IPv6", callback_data=f"sv6_menu_{server_id}")],
             [InlineKeyboardButton(text="⏳ تمدید", callback_data=f"sv_renew_{server_id}"), delete_button],
             [InlineKeyboardButton(text="🔙 بازگشت به فهرست", callback_data=back_callback)],
         ])
@@ -4278,7 +4279,7 @@ async def server_ipv6_auto(call: CallbackQuery):
         await call.answer("دسترسی ندارید.", show_alert=True); return
     if (row[2] or "hetzner") != "hetzner" or not row[1] or not token:
         await call.answer("تخصیص خودکار فعلاً فقط برای سرور Hetzner پشتیبانی می‌شود.", show_alert=True); return
-    if saved and saved[0]:
+    if saved and saved[1]:
         await call.answer(f"IPv6 ثبت‌شده: {saved[1]}", show_alert=True); return
     await call.answer("در حال تخصیص IPv6…")
     try:
