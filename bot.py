@@ -407,8 +407,8 @@ async def init_db():
         if ADMIN_IDS:
             marks = ",".join("?" for _ in ADMIN_IDS)
             await db.execute(f"UPDATE servers SET is_admin_owned=1, is_protected=1 WHERE user_id IN ({marks}) AND COALESCE(source,'bot') != 'external'", ADMIN_IDS)
-            # سرورهایی که قبلاً توسط ادمین ساخته شده‌اند اما مالکیتشان به مشتری منتقل شده، دیگر محافظت ادمین نیستند.
-            await db.execute(f"UPDATE servers SET is_admin_owned=0, is_protected=0 WHERE user_id IS NOT NULL AND user_id NOT IN ({marks}) AND source IN ('admin','admin_transferred')", ADMIN_IDS)
+            # محافظت فقط برای سرورهایی است که مالک فعلی‌شان ادمین است؛ سابقه ساخت توسط ادمین نباید مشتری را از کنترل سرور محروم کند.
+            await db.execute(f"UPDATE servers SET is_admin_owned=0, is_protected=0 WHERE user_id IS NOT NULL AND user_id NOT IN ({marks})", ADMIN_IDS)
         await db.execute("UPDATE servers SET is_protected=1 WHERE user_id IS NULL AND COALESCE(source,'bot') != 'external'")
         await db.execute("INSERT OR IGNORE INTO settings(key,value) VALUES('timezone','Asia/Tehran')")
         await db.execute("INSERT OR IGNORE INTO settings(key,value) VALUES('zarinpal_merchant_id','')")
@@ -4400,7 +4400,9 @@ async def server_action(call: CallbackQuery):
         try: expired_now = bool(row[7] and datetime.fromisoformat(row[7]) <= datetime.utcnow())
         except Exception: pass
         restricted_now = bool(row[5]) or expired_now or bool(row[8])
-        if row[6] and action in ("off", "del"):
+        # Admin protection blocks customer actions; an administrator may still
+        # manually operate their own protected server. Automatic jobs remain guarded.
+        if row[6] and action in ("off", "del") and not is_admin(call.from_user.id):
             await call.answer("این سرور متعلق به ادمین و محافظت‌شده است.", show_alert=True)
             return
         if restricted_now and action != "del" and not is_admin(call.from_user.id):
@@ -5338,7 +5340,7 @@ async def admin_server_owner_start(call: CallbackQuery, state: FSMContext):
         return
     sid = int(call.data.rsplit("_", 1)[1])
     async with aiosqlite.connect(DB_PATH) as db:
-        cur = await db.execute("SELECT id, name, user_id FROM servers WHERE id=?", (sid,))
+        cur = await db.execute("SELECT id, name, user_id, hetzner_id, COALESCE(provider_type,'hetzner'), provider_id FROM servers WHERE id=?", (sid,))
         server = await cur.fetchone()
     if not server:
         await call.answer("سرور پیدا نشد.", show_alert=True)
@@ -5384,11 +5386,15 @@ async def admin_server_owner_save(message: Message, state: FSMContext):
             return
         old_owner = server[2]
         target_is_admin = int(target_id in ADMIN_IDS)
+        # Apply ownership to every local row representing this same provider server.
+        # This prevents an older duplicate row from retaining the admin protection flag.
         await db.execute(
             "UPDATE servers SET user_id=?, is_admin_owned=?, is_protected=?, "
             "source=CASE WHEN source IN ('external','external_assigned') THEN 'external_assigned' "
-            "WHEN ?=1 THEN 'admin' ELSE 'admin_transferred' END WHERE id=?",
-            (target_id, target_is_admin, target_is_admin, target_is_admin, sid),
+            "WHEN ?=1 THEN 'admin' ELSE 'admin_transferred' END "
+            "WHERE id=? OR (hetzner_id=? AND COALESCE(provider_type,'hetzner')=? AND COALESCE(provider_id,0)=COALESCE(?,0))",
+            (target_id, target_is_admin, target_is_admin, target_is_admin, sid,
+             server[3], server[4], server[5]),
         )
         await db.commit()
     await state.clear()
