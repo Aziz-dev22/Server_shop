@@ -1145,13 +1145,12 @@ def server_action_buttons(server_id: int, deletion_pending_reason: str = "") -> 
         )
     return (
         f"<a class='btn small gray' href='/servers/{server_id}/usage'>📊 زمان و حجم / همگام‌سازی</a>"
-        f"<a class='btn small gray' href='/servers/{server_id}/ipv6'>🌐 مدیریت IPv6</a>"
         f"<form class='inline' method='post' action='/servers/{server_id}/action/on'><button class='btn small green' type='submit'>روشن</button></form>"
         f"<form class='inline' method='post' action='/servers/{server_id}/action/off'><button class='btn small gray' type='submit'>خاموش</button></form>"
         f"<form class='inline' method='post' action='/servers/{server_id}/action/reboot'><button class='btn small' type='submit'>ریبوت</button></form>"
         f"<form class='inline' method='post' action='/servers/{server_id}/action/pass'><button class='btn small' type='submit'>تغییر پسورد</button></form>"
         f"<a class='btn small gray' href='/servers/{server_id}/rebuild'>Rebuild</a>"
-        f"<form class='inline' method='post' action='/servers/{server_id}/action/ipchange'><button class='btn small gray' type='submit'>تغییر IP</button></form>"
+        f"<a class='btn small gray' href='/servers/{server_id}/ip'>🌐 تغییر IP / بررسی IPv6</a>"
         f"<a class='btn small gray' href='/servers/{server_id}/renew'>تمدید</a>"
         + delete_button
     )
@@ -1201,6 +1200,28 @@ async def servers_list(request: Request):
 
 
 
+@app.get("/servers/{server_id}/ip", response_class=HTMLResponse)
+async def server_ip_menu(request: Request, server_id: int):
+    if not get_session(request): return RedirectResponse("/login")
+    async with aiosqlite.connect(DB_PATH) as db:
+        row = await (await db.execute("SELECT name,provider_type FROM servers WHERE id=?", (server_id,))).fetchone()
+        saved = await (await db.execute("SELECT address,status FROM server_ipv6 WHERE server_id=?", (server_id,))).fetchone()
+    if not row: return RedirectResponse("/servers")
+    if (row[1] or "hetzner") != "hetzner":
+        ipv4_form = "<p>تغییر IP فقط برای سرورهای Hetzner در دسترس است.</p>"
+        ipv6_form = ""
+    else:
+        ipv4_form = f"<form method='post' action='/servers/{server_id}/action/ipchange'><button class='btn' type='submit'>🔁 تغییر IPv4</button></form>"
+        ipv6_form = f"<form method='post' action='/servers/{server_id}/ipv6/auto'><button class='btn green' type='submit'>⚡ بررسی و اختصاص IPv6</button></form>"
+    notice = '<div class="msg ok">عملیات ثبت شد.</div>' if request.query_params.get("ok") else (f'<div class="msg err">{esc(request.query_params.get("err"))}</div>' if request.query_params.get("err") else "")
+    ipv6_text = f"IPv6 ذخیره‌شده: {esc(saved[0])} · وضعیت: {esc(saved[1])}" if saved else "IPv6 هنوز در دیتابیس ثبت نشده؛ با بررسی، وضعیت واقعی Hetzner خوانده می‌شود."
+    body = f"""<h1>🌐 تغییر IP و IPv6 · {esc(row[0])}</h1>{notice}<div class='card'>
+      <h3>IPv4</h3><p>برای تعویض IPv4 اصلی، سرور باید در Hetzner خاموش باشد.</p>{ipv4_form}
+      <hr><h3>IPv6</h3><p>{ipv6_text}</p><p>ابتدا IPv6 فعلی از API بررسی می‌شود؛ اگر وجود نداشته باشد، درخواست تخصیص خودکار ارسال می‌شود. نیازی به SSH نیست.</p>{ipv6_form}
+      <a class='btn gray' href='/servers'>بازگشت به سرورها</a></div>"""
+    return page("تغییر IP / IPv6", body, "/servers")
+
+
 @app.get("/servers/{server_id}/ipv6", response_class=HTMLResponse)
 async def server_ipv6_page(request: Request, server_id: int):
     if not get_session(request): return RedirectResponse("/login")
@@ -1225,7 +1246,7 @@ async def server_ipv6_auto_panel(request: Request, server_id: int):
         token = await core.get_token_for_server(db, server_id, row[1] or "hetzner") if row else None
         saved = await (await db.execute("SELECT primary_ip_id FROM server_ipv6 WHERE server_id=?", (server_id,))).fetchone()
     if not row or not row[0] or not token or (row[1] or "hetzner") != "hetzner":
-        return RedirectResponse(f"/servers/{server_id}/ipv6?err=provider", status_code=303)
+        return RedirectResponse(f"/servers/{server_id}/ip?err=provider", status_code=303)
     try:
         api = core.make_provider_api("hetzner", token)
         live = await api.get_server(row[0])
@@ -1249,7 +1270,7 @@ async def server_ipv6_auto_panel(request: Request, server_id: int):
                 VALUES(?,?,?,?,'auto','attached',?) ON CONFLICT(server_id) DO UPDATE SET primary_ip_id=excluded.primary_ip_id,address=excluded.address,mode='auto',status='attached',updated_at=excluded.updated_at""",
                 (server_id,"hetzner",ip_id,address,datetime.utcnow().isoformat()))
             await db.commit()
-        return RedirectResponse(f"/servers/{server_id}/ipv6?ok=auto", status_code=303)
+        return RedirectResponse(f"/servers/{server_id}/ip?ok=auto", status_code=303)
     except Exception as exc:
         core.logger.exception("IPv6 auto allocation failed for server %s", server_id)
         return RedirectResponse(f"/servers/{server_id}/ipv6?err=" + urllib.parse.quote(str(exc)[:160]), status_code=303)
