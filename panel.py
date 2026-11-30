@@ -1374,10 +1374,8 @@ async def server_action_do(request: Request, server_id: int, action: str):
 
     if not row or not token:
         return RedirectResponse("/servers")
-    if len(row) > 7 and row[7] and action in ("off", "del"):
-        referer = request.headers.get("referer", "/servers")
-        sep = "&" if "?" in referer else "?"
-        return RedirectResponse(f"{referer}{sep}err=" + urllib.parse.quote("این سرور محافظت‌شده است و خاموش/حذف نمی‌شود."), status_code=303)
+    # This route is admin-authenticated: protection is for automatic/customer actions,
+    # not a restriction on an administrator's explicit manual operation.
     if row[6] and action not in ("del", "on", "renew"):
         referer = request.headers.get("referer", "/servers")
         sep = "&" if "?" in referer else "?"
