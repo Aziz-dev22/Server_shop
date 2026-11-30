@@ -545,7 +545,7 @@ async def request_server_deletion(bot, server_db_id, reason):
         try:
             await bot.send_message(
                 admin_id,
-                f"⚠️ درخواست بررسی حذف سرور\\n\\nسرور: {name} (DB #{server_db_id}, Provider ID {remote_id})\\nمالک: {owner_id}\\nعلت: {reason}\\n\\nسرور خاموش شده و تا تأیید ادمین حذف نخواهد شد.",
+                f"⚠️ درخواست بررسی حذف سرور\n\nسرور: {name} (DB #{server_db_id}, Provider ID {remote_id})\nمالک: {owner_id}\nعلت: {reason}\n\nسرور خاموش شده و تا تأیید ادمین حذف نخواهد شد.",
                 reply_markup=keyboard,
             )
         except Exception:
@@ -4254,10 +4254,10 @@ async def server_ipv6_menu(call: CallbackQuery):
     if not row or (row[0] != call.from_user.id and not is_admin(call.from_user.id)):
         await call.answer("دسترسی ندارید.", show_alert=True); return
     info = "IPv6 ثبت نشده است."
-    if saved: info = f"IPv6: {saved[0]}\\nPrefix: {saved[1] or '—'}\\nGateway: {saved[2] or '—'}\\nروش: {saved[3]}\\nوضعیت: {saved[4]}"
+    if saved: info = f"IPv6: {saved[0]}\nPrefix: {saved[1] or '—'}\nGateway: {saved[2] or '—'}\nروش: {saved[3]}\nوضعیت: {saved[4]}"
     buttons = [[InlineKeyboardButton(text="⚡ بررسی و اختصاص IPv6 از Hetzner", callback_data=f"sv6_auto_{sid}")],
                [InlineKeyboardButton(text="🔙 بازگشت", callback_data=f"svshow_{sid}")]]
-    await call.message.edit_text(f"🌐 مدیریت IPv6 سرور «{row[1] or sid}»\\n\\n{info}\\n\\nاختصاص IPv6 مستقیماً از طریق API هتزنر انجام می‌شود؛ هیچ اتصال SSH یا تغییری داخل سیستم‌عامل انجام نمی‌شود.", reply_markup=InlineKeyboardMarkup(inline_keyboard=buttons))
+    await call.message.edit_text(f"🌐 مدیریت IPv6 سرور «{row[1] or sid}»\n\n{info}\n\nاختصاص IPv6 مستقیماً از طریق API هتزنر انجام می‌شود؛ هیچ اتصال SSH یا تغییری داخل سیستم‌عامل انجام نمی‌شود.", reply_markup=InlineKeyboardMarkup(inline_keyboard=buttons))
     await call.answer()
 
 
@@ -4301,7 +4301,7 @@ async def server_ipv6_auto(call: CallbackQuery):
                 VALUES(?,?,?,?,'auto','attached',?,?) ON CONFLICT(server_id) DO UPDATE SET primary_ip_id=excluded.primary_ip_id,address=excluded.address,mode='auto',status='attached',updated_by=excluded.updated_by,updated_at=excluded.updated_at""",
                 (sid,"hetzner",ip_id,address,call.from_user.id,datetime.utcnow().isoformat()))
             await db.commit()
-        await call.message.edit_text(f"✅ IPv6 از Hetzner تخصیص/شناسایی شد.\\nآدرس: {address}", reply_markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="بازگشت به سرور",callback_data=f"svshow_{sid}")]]))
+        await call.message.edit_text(f"✅ IPv6 از Hetzner تخصیص/شناسایی شد.\nآدرس: {address}", reply_markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="بازگشت به سرور",callback_data=f"svshow_{sid}")]]))
     except Exception as exc:
         await call.message.answer(f"❌ تخصیص IPv6 ناموفق بود: {str(exc)[:500]}")
 
@@ -4348,15 +4348,15 @@ async def show_server_details(call: CallbackQuery):
     except Exception:
         pass
     text = (
-        f"🖥 {row[1]}\\nآی‌پی: {row[2]}\\nدیتاسنتر: {row[3]}\\nپلن: {row[4]}\\nوضعیت: {status}\\n"
-        f"⏱ زمان سپری‌شده: {format_elapsed(row[6])}\\n"
-        f"📊 ترافیک مصرفی: {format_bytes(total)} (ورودی {format_bytes(incoming)} / خروجی {format_bytes(outgoing)})\\n"
-        f"📦 حجم مجاز: {format_bytes(included) if included else 'از API برنگشت'}\\n"
-        f"🟢 حجم باقی‌مانده: {format_bytes(remaining) if included else 'نامشخص'}\\n"
+        f"🖥 {row[1]}\nآی‌پی: {row[2]}\nدیتاسنتر: {row[3]}\nپلن: {row[4]}\nوضعیت: {status}\n"
+        f"⏱ زمان سپری‌شده: {format_elapsed(row[6])}\n"
+        f"📊 ترافیک مصرفی: {format_bytes(total)} (ورودی {format_bytes(incoming)} / خروجی {format_bytes(outgoing)})\n"
+        f"📦 حجم مجاز: {format_bytes(included) if included else 'از API برنگشت'}\n"
+        f"🟢 حجم باقی‌مانده: {format_bytes(remaining) if included else 'نامشخص'}\n"
         f"⏳ اعتبار تا: {exp_text}"
     )
     if row[12]:
-        text += f"\\n⚠️ درخواست حذف در انتظار ادمین: {row[12]}"
+        text += f"\n⚠️ درخواست حذف در انتظار ادمین: {row[12]}"
     await call.message.edit_text(text, reply_markup=server_actions_kb(sid, "my_servers_list", restricted=bool(row[12]) or bool(row[7] and row[7] <= datetime.utcnow().isoformat()), admin_owned=is_admin(call.from_user.id) and bool(row[14]) and row[0] == call.from_user.id))
     await call.answer()
 
@@ -4477,7 +4477,7 @@ async def admin_own_server_delete_prompt(call: CallbackQuery):
         [InlineKeyboardButton(text="⚠️ بله، حذف دائمی سرور", callback_data=f"svadmin_delconfirm_{sid}")],
         [InlineKeyboardButton(text="🔙 بازگشت به سرور", callback_data=f"svshow_{sid}")],
     ])
-    await call.message.edit_text(f"⚠️ حذف دائمی سرور «{row[0]}»؟\\nاین عملیات سرور را از ارائه‌دهنده حذف می‌کند و قابل بازگشت نیست.", reply_markup=kb)
+    await call.message.edit_text(f"⚠️ حذف دائمی سرور «{row[0]}»؟\nاین عملیات سرور را از ارائه‌دهنده حذف می‌کند و قابل بازگشت نیست.", reply_markup=kb)
     await call.answer()
 
 
@@ -4653,10 +4653,10 @@ async def server_ipchange_start(call: CallbackQuery):
         ]
     )
     await call.message.answer(
-        f"مدیریت IP سرور «{html.escape(row[2])}»\\n"
-        f"تغییر IPv4: تاکنون {count} بار؛ سهمیه رایگان {free_count} بار و پس از آن {fmt_price(ip_price)}.\\n"
-        f"هزینه تغییر IPv4 در این نوبت: {cost_txt}.\\n\\n"
-        "از همین بخش می‌توانید IPv6 فعلی را بررسی کنید و در صورت نبود، درخواست اختصاص آن را بدهید.\\n"
+        f"مدیریت IP سرور «{html.escape(row[2])}»\n"
+        f"تغییر IPv4: تاکنون {count} بار؛ سهمیه رایگان {free_count} بار و پس از آن {fmt_price(ip_price)}.\n"
+        f"هزینه تغییر IPv4 در این نوبت: {cost_txt}.\n\n"
+        "از همین بخش می‌توانید IPv6 فعلی را بررسی کنید و در صورت نبود، درخواست اختصاص آن را بدهید.\n"
         "⚠️ تغییر IPv4 نیازمند خاموش بودن سرور است؛ برای اختصاص IPv6 جدید نیز ممکن است خاموش بودن سرور لازم باشد.",
         reply_markup=kb,
     )
@@ -4899,7 +4899,7 @@ async def server_renew_confirm(call: CallbackQuery, state: FSMContext):
         if not bal or (not admin_free and float(bal[0] or 0) < payable_amount):
             await db.rollback()
             await call.message.edit_text(
-                f"❌ موجودی کافی نیست. مبلغ لازم: {fmt_price(payable_amount)} | موجودی فعلی: {fmt_price(bal[0] if bal else 0)}\\nلطفاً ابتدا کیف پول خود را شارژ کنید."
+                f"❌ موجودی کافی نیست. مبلغ لازم: {fmt_price(payable_amount)} | موجودی فعلی: {fmt_price(bal[0] if bal else 0)}\nلطفاً ابتدا کیف پول خود را شارژ کنید."
             )
             await call.answer()
             return
@@ -4964,14 +4964,14 @@ async def server_renew_confirm(call: CallbackQuery, state: FSMContext):
             logger.exception("Renewal succeeded but power-on failed for server %s", server_db_id)
 
     balance_after = float(bal[0] or 0) - payable_amount
-    poweron_note = "\\n▶️ درخواست روشن‌کردن مجدد سرور ارسال شد." if (expired_off_at or traffic_off or deletion_pending_reason) else ""
+    poweron_note = "\n▶️ درخواست روشن‌کردن مجدد سرور ارسال شد." if (expired_off_at or traffic_off or deletion_pending_reason) else ""
     await call.message.edit_text(
-        f"✅ سرویس «{html.escape(name)}» با موفقیت تمدید شد.\\n"
-        f"مدت تمدید: {RENEWAL_PERIOD_DAYS} روز\\n"
-        f"مبلغ اصلی: {fmt_price(monthly_price)}\\n"
-        f"تخفیف: {fmt_price(coupon_discount)}\\n"
-        f"مبلغ کسرشده: {fmt_price(payable_amount)}" + (" (رایگان برای ادمین)\\n" if admin_free else "\\n")
-        + f"مانده کیف پول: {fmt_price(balance_after)}\\n"
+        f"✅ سرویس «{html.escape(name)}» با موفقیت تمدید شد.\n"
+        f"مدت تمدید: {RENEWAL_PERIOD_DAYS} روز\n"
+        f"مبلغ اصلی: {fmt_price(monthly_price)}\n"
+        f"تخفیف: {fmt_price(coupon_discount)}\n"
+        f"مبلغ کسرشده: {fmt_price(payable_amount)}" + (" (رایگان برای ادمین)\n" if admin_free else "\n")
+        + f"مانده کیف پول: {fmt_price(balance_after)}\n"
         f"مهلت جدید: {iran_time(new_expiry).strftime('%Y-%m-%d %H:%M')} (به وقت ایران){poweron_note}"
     )
     await call.answer()
@@ -5422,12 +5422,12 @@ async def admin_show_server_details(call: CallbackQuery):
     used = int(row[6] or 0) + int(row[7] or 0)
     remaining = max(0, int(row[8] or 0) - used) if row[8] else None
     text = (
-        f"🖥 {row[0]}\\nIP: {row[1]}\\nمالک: {owner}\\nموقعیت: {row[3]}\\nوضعیت: {row[4]}\\n"
-        f"⏱ زمان سپری‌شده: {format_elapsed(row[5])}\\n📊 مصرف: {format_bytes(used)}\\n"
-        f"📦 حجم باقی‌مانده: {format_bytes(remaining) if remaining is not None else 'نامشخص'}\\n⏳ اعتبار: {row[9] or '—'}"
+        f"🖥 {row[0]}\nIP: {row[1]}\nمالک: {owner}\nموقعیت: {row[3]}\nوضعیت: {row[4]}\n"
+        f"⏱ زمان سپری‌شده: {format_elapsed(row[5])}\n📊 مصرف: {format_bytes(used)}\n"
+        f"📦 حجم باقی‌مانده: {format_bytes(remaining) if remaining is not None else 'نامشخص'}\n⏳ اعتبار: {row[9] or '—'}"
     )
     if row[10]:
-        text += f"\\n⚠️ حذف در انتظار ادمین: {row[10]}"
+        text += f"\n⚠️ حذف در انتظار ادمین: {row[10]}"
     await call.message.edit_text(text, reply_markup=server_actions_kb(sid, "adm_servers"))
     await call.answer()
 
@@ -5590,21 +5590,21 @@ async def admin_server_renew_apply(call: CallbackQuery):
     if expired_off or traffic_off or deletion_reason:
         try:
             await make_provider_api(provider_type or "hetzner", token).power_action(provider_server_id, "poweron")
-            power_note = "\\nدرخواست روشن‌کردن مجدد سرور ارسال شد."
+            power_note = "\nدرخواست روشن‌کردن مجدد سرور ارسال شد."
         except Exception:
             logger.exception("Admin renewal succeeded but power-on failed for server %s", sid)
-            power_note = "\\n⚠️ تمدید ثبت شد اما روشن‌کردن خودکار ناموفق بود؛ ادمین وضعیت سرور را بررسی کند."
+            power_note = "\n⚠️ تمدید ثبت شد اما روشن‌کردن خودکار ناموفق بود؛ ادمین وضعیت سرور را بررسی کند."
 
     report = (
-        f"🛠 تمدید مدیریتی سرور «{html.escape(name or str(sid))}» انجام شد.\\n"
-        f"مدت: {days} روز\\nمبلغ کسرشده: {fmt_price(amount)}" + (" (رایگان برای ادمین)\\n" if owner_is_admin else "\\n")
-        + f"مانده کیف پول: {fmt_price(balance_after)}\\n"
+        f"🛠 تمدید مدیریتی سرور «{html.escape(name or str(sid))}» انجام شد.\n"
+        f"مدت: {days} روز\nمبلغ کسرشده: {fmt_price(amount)}" + (" (رایگان برای ادمین)\n" if owner_is_admin else "\n")
+        + f"مانده کیف پول: {fmt_price(balance_after)}\n"
         f"مهلت جدید: {iran_time(new_expiry).strftime('%Y-%m-%d %H:%M')} (به وقت ایران)"
         f"{power_note}"
     )
     await call.message.edit_text("✅ تمدید مدیریتی ثبت شد.\n" + report)
     try:
-        await call.bot.send_message(owner_id, "📢 گزارش تمدید توسط مدیریت:\\n" + report)
+        await call.bot.send_message(owner_id, "📢 گزارش تمدید توسط مدیریت:\n" + report)
     except Exception:
         logger.warning("Could not notify owner %s about admin renewal of server %s", owner_id, sid)
     await call.answer("تمدید با موفقیت ثبت شد.")
