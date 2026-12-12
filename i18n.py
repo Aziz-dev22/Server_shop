@@ -422,7 +422,22 @@ ENGLISH_TEXT_REPLACEMENTS = {
     "آخرین تیکت‌ها:": "Latest tickets:",
     "آیدی پشتیبانی را ارسال کنید (مثلاً @support یا لینک https://t.me/support). برای پاک کردن، - بفرستید.": "Send the support ID (e.g. @support or https://t.me/support). Send - to clear it.",
     "متن دلخواهی که هنگام زدن دکمه پشتیبانی به کاربر نمایش داده شود را ارسال کنید.": "Send the custom message that users should see when they press the Support button.",
-    "در حال حاضر امکان خرید فعال نیست": "Purchases are currently unavailable"
+    "در حال حاضر امکان خرید فعال نیست": "Purchases are currently unavailable",
+    "🌍 کدام سرویس‌دهنده را می‌خواهید؟": "🌍 Which provider would you like to use?",
+    "کیف پول": "Wallet",
+    "خرید سرور": "Buy Server",
+    "شناسه سرور نامعتبر است.": "Invalid server ID.",
+    "تومان": "Toman",
+    "پلن: ": "Plan: ",
+    "وضعیت: ": "Status: ",
+    "زمان: ": "Time: ",
+    "هزینه: ": "Cost: ",
+    "مبلغ: ": "Amount: ",
+    "سفارش: ": "Order: ",
+    "تعداد: ": "Quantity: ",
+    "روز، ": "days, ",
+    "بار": "times",
+    "تأیید تمدید با تخفیف": "Confirm renewal with discount"
 }
 
 def normalize_language(value):
@@ -465,6 +480,6 @@ def translate_text(text, language=None):
     # Replace longest phrases first so short labels cannot corrupt longer messages.
     for source, target in sorted(ENGLISH_TEXT_REPLACEMENTS.items(), key=lambda item: len(item[0]), reverse=True):
         # Avoid replacing generic single words inside dynamic customer data.
-        if len(source.strip()) >= 6 and source in text:
+        if len(source.strip()) >= 5 and source in text:
             text = text.replace(source, target)
     return text
