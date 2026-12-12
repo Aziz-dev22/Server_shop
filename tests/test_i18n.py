@@ -1,5 +1,9 @@
 import asyncio
+import os
+import tempfile
 import unittest
+
+import aiosqlite
 
 from aiogram.methods import AnswerCallbackQuery, SendMessage
 import bot as bot_module
@@ -92,10 +96,16 @@ class LocalizationTests(unittest.TestCase):
 
             previous_admins = bot_module.ADMIN_IDS
             previous_db = bot_module.DB_PATH
+            fd, db_path = tempfile.mkstemp()
+            os.close(fd)
             bot_module.ADMIN_IDS = []
-            bot_module.DB_PATH = ":memory:"
-            token = set_current_language(LANG_EN)
+            bot_module.DB_PATH = db_path
+            token = set_current_language(LANG_FA)
             try:
+                async with aiosqlite.connect(db_path) as db:
+                    await db.execute("CREATE TABLE users (telegram_id INTEGER PRIMARY KEY, language TEXT)")
+                    await db.execute("INSERT INTO users(telegram_id, language) VALUES(987654321, 'en')")
+                    await db.commit()
                 markup = InlineKeyboardMarkup(inline_keyboard=[[
                     InlineKeyboardButton(text="🔙 بازگشت", callback_data="stable_callback")
                 ]])
@@ -113,6 +123,7 @@ class LocalizationTests(unittest.TestCase):
                 bot_module.ADMIN_IDS = previous_admins
                 bot_module.DB_PATH = previous_db
                 reset_current_language(token)
+                os.unlink(db_path)
 
         asyncio.run(run_test())
 
