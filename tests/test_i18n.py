@@ -1,4 +1,8 @@
+import asyncio
 import unittest
+
+from aiogram.methods import AnswerCallbackQuery
+from bot import UserLanguageRequestMiddleware
 
 from i18n import (
     LANG_EN,
@@ -40,6 +44,26 @@ class LocalizationTests(unittest.TestCase):
         self.assertIn("Provider: Hetzner", translated)
         self.assertIn("Datacenter: fsn1", translated)
         self.assertIn("CX22", translated)
+
+
+    def test_callback_alert_uses_selected_language(self):
+        async def run_test():
+            token = set_current_language(LANG_EN)
+            try:
+                method = AnswerCallbackQuery(
+                    callback_query_id="test-callback",
+                    text="دسترسی ندارید",
+                )
+
+                async def fake_request(bot, outgoing_method):
+                    return outgoing_method
+
+                result = await UserLanguageRequestMiddleware()(fake_request, None, method)
+                self.assertEqual(result.text, "Access denied")
+            finally:
+                reset_current_language(token)
+
+        asyncio.run(run_test())
 
     def test_english_reply_keyboard_input_maps_back(self):
         self.assertEqual(canonical_menu_text("🛒 Buy Server"), "🛒 خرید سرور")
