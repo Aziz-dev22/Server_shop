@@ -48,6 +48,7 @@ from aiogram.types import (
 )
 from aiogram import BaseMiddleware
 from dotenv import load_dotenv
+from i18n import LANG_FA, LANG_EN, menu_label, normalize_language, tr, canonical_menu_text
 
 # ---------------------------------------------------------------------------
 # تنظیمات
@@ -346,6 +347,7 @@ async def init_db():
         await _safe_add_column(db, "product_orders", "amount_usd REAL NOT NULL DEFAULT 0")
         await _safe_add_column(db, "product_orders", "delivery_token_hash TEXT")
         await _safe_add_column(db, "users", "email TEXT")
+        await _safe_add_column(db, "users", "language TEXT")
         await _safe_add_column(db, "users", "email_verified INTEGER DEFAULT 0")
         await _safe_add_column(db, "product_orders", "user_id INTEGER")
         await _safe_add_column(db, "product_orders", "wallet_used_usd REAL DEFAULT 0")
@@ -2314,13 +2316,16 @@ async def dynamic_buttons_poller():
         await asyncio.sleep(20)
 
 
-def main_menu_kb(admin: bool):
+def main_menu_kb(admin: bool, language: str = LANG_FA):
+    language = LANG_FA if admin else normalize_language(language)
     rows = [
-        [KeyboardButton(text="🛒 خرید سرور"), KeyboardButton(text="🖥 سرورهای من")],
-        [KeyboardButton(text="🛍 فروشگاه اکانت"), KeyboardButton(text="📦 سفارش‌های من")],
-        [KeyboardButton(text="💰 کیف پول"), KeyboardButton(text="👤 پروفایل")],
-        [KeyboardButton(text="🆘 پشتیبانی")],
+        [KeyboardButton(text=menu_label("🛒 خرید سرور", language)), KeyboardButton(text=menu_label("🖥 سرورهای من", language))],
+        [KeyboardButton(text=menu_label("🛍 فروشگاه اکانت", language)), KeyboardButton(text=menu_label("📦 سفارش‌های من", language))],
+        [KeyboardButton(text=menu_label("💰 کیف پول", language)), KeyboardButton(text=menu_label("👤 پروفایل", language))],
+        [KeyboardButton(text=menu_label("🆘 پشتیبانی", language))],
     ]
+    if not admin:
+        rows.append([KeyboardButton(text=menu_label("🌐 تغییر زبان", language))])
     for item in DYNAMIC_BUTTON_CACHE.get("main", []):
         rows.append([KeyboardButton(text=item["label"])])
     if admin:
@@ -2512,6 +2517,16 @@ async def admin_ip_price_save(message: Message, state: FSMContext):
 # ---------------------------------------------------------------------------
 PROJECT_DIR = Path(__file__).resolve().parent
 BACKUP_EXCLUDE_DIRS = {"__pycache__", ".git", ".venv", "venv", "node_modules", "backups"}
+
+class UserLanguageInputMiddleware(BaseMiddleware):
+    async def __call__(self, handler, event, data):
+        # Normalize English reply-keyboard labels before existing Persian filters run.
+        if isinstance(event, Message) and event.text:
+            normalized = canonical_menu_text(event.text)
+            if normalized != event.text:
+                event = event.model_copy(update={"text": normalized})
+        return await handler(event, data)
+
 
 class MembershipMiddleware(BaseMiddleware):
     async def __call__(self, handler, event, data):
@@ -2776,12 +2791,45 @@ async def automatic_backup_poller(bot: Bot):
 @router.message(CommandStart())
 async def cmd_start(message: Message, state: FSMContext):
     await state.clear()
+    admin = is_admin(message.from_user.id)
     async with aiosqlite.connect(DB_PATH) as db:
         await ensure_user(db, message.from_user.id, message.from_user.username, message.from_user.full_name)
-    await message.answer(
-        "🌐 به فروشگاه سرور مجازی خوش آمدید!\n\nاز منوی زیر یکی از گزینه‌ها را انتخاب کنید.\nهمه قیمت‌ها به دلار آمریکا ($) نمایش داده می‌شوند.",
-        reply_markup=main_menu_kb(is_admin(message.from_user.id)),
-    )
+        row = await (await db.execute("SELECT language FROM users WHERE telegram_id=?", (message.from_user.id,))).fetchone()
+    language = LANG_FA if admin else (normalize_language(row[0]) if row and row[0] else None)
+    if language is None:
+        keyboard = InlineKeyboardMarkup(inline_keyboard=[
+            [InlineKeyboardButton(text="🇮🇷 فارسی", callback_data="user_lang_fa"), InlineKeyboardButton(text="🇬🇧 English", callback_data="user_lang_en")]
+        ])
+        await message.answer(tr("choose_language", LANG_FA), reply_markup=keyboard)
+        return
+    await message.answer(tr("welcome", language), reply_markup=main_menu_kb(admin, language))
+
+
+@router.callback_query(F.data.in_({"user_lang_fa", "user_lang_en"}))
+async def choose_user_language(call: CallbackQuery):
+    if is_admin(call.from_user.id):
+        language = LANG_FA
+    else:
+        language = LANG_EN if call.data.endswith("en") else LANG_FA
+    async with aiosqlite.connect(DB_PATH) as db:
+        await ensure_user(db, call.from_user.id, call.from_user.username, call.from_user.full_name)
+        await db.execute("UPDATE users SET language=? WHERE telegram_id=?", (language, call.from_user.id))
+        await db.commit()
+    await call.message.answer(tr("language_saved", language), reply_markup=main_menu_kb(is_admin(call.from_user.id), language))
+    await call.answer()
+
+
+@router.message(F.text == "🌐 تغییر زبان")
+async def change_user_language(message: Message):
+    if is_admin(message.from_user.id):
+        return
+    keyboard = InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="🇮🇷 فارسی", callback_data="user_lang_fa"), InlineKeyboardButton(text="🇬🇧 English", callback_data="user_lang_en")]
+    ])
+    async with aiosqlite.connect(DB_PATH) as db:
+        row = await (await db.execute("SELECT language FROM users WHERE telegram_id=?", (message.from_user.id,))).fetchone()
+    language = normalize_language(row[0] if row else LANG_FA)
+    await message.answer(tr("choose_language", language), reply_markup=keyboard)
 
 
 @router.message(Command("admin"))
@@ -6653,6 +6701,7 @@ async def main():
     bot = Bot(token=BOT_TOKEN, default=DefaultBotProperties(parse_mode=ParseMode.HTML))
     dp = Dispatcher(storage=MemoryStorage())
     dp.include_router(router)
+    router.message.outer_middleware(UserLanguageInputMiddleware())
     router.message.middleware(MembershipMiddleware())
     router.callback_query.middleware(MembershipMiddleware())
 
