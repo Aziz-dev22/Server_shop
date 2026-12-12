@@ -472,7 +472,6 @@ ENGLISH_TEXT_REPLACEMENTS = {
     "✅ پرداخت و تحویل سفارش #": "✅ Payment and delivery completed for order #",
     "لینک امن دریافت:": "Secure delivery link:",
     "برای مشاهده، از بخش سرورهای من اقدام کنید.": "To view it, open My Servers.",
-    " است.": " is required.",
     "این دکمه غیرفعال یا حذف شده است.": "This button is disabled or has been removed.",
     "دکمه نامعتبر است.": "Invalid button.",
     "این محصول نامعتبر است.": "This product is invalid.",
@@ -521,6 +520,6 @@ def translate_text(text, language=None):
     # Replace longest phrases first so short labels cannot corrupt longer messages.
     for source, target in sorted(ENGLISH_TEXT_REPLACEMENTS.items(), key=lambda item: len(item[0]), reverse=True):
         # Avoid replacing generic single words inside dynamic customer data.
-        if len(source.strip()) >= 5 and source in text:
+        if (len(source.strip()) >= 5 or source == "/ماه") and source in text:
             text = text.replace(source, target)
     return text
