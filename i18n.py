@@ -465,7 +465,7 @@ ENGLISH_TEXT_REPLACEMENTS = {
     "خاموش شده و درخواست بررسی برای ادمین ارسال شد.": "has been powered off and a review request has been sent to the administrator.",
     "می‌توانید تمدید یا درخواست حذف را انتخاب کنید.": "You can choose to renew or request deletion.",
     "از سقف ۲۰ ترابایت مصرف شده است. با رسیدن به ۲۰ ترابایت، سرور خودکار خاموش و برای تمدید/حذف به ادمین ارجاع می‌شود.": "of the 20 TB quota has been used. At 20 TB, the server will be shut down automatically and referred to the administrator for renewal or deletion.",
-    "روز و ": " days and ",
+    "روز و ": "days and ",
     "ساعت باقی مانده است.": " hours remaining.",
     "✅ پرداخت ارزی شما تایید شد و مبلغ ": "✅ Your crypto payment has been confirmed and ",
     " به کیف پول اضافه شد.": " has been added to your wallet.",
@@ -499,7 +499,14 @@ ENGLISH_TEXT_REPLACEMENTS = {
     "هنوز عضویتت تأیید نشده است.": "Your channel membership has not been verified yet.",
     "محصول فعال ثبت نشده است.": "No active products have been listed.",
     "برای شروع خرید سرور، از منوی اصلی گزینه خرید سرور را انتخاب کنید.": "To start buying a server, select Buy Server from the main menu.",
-    "موجودی این پلن در هیچ API فعال تأیید نشد. لطفاً موجودی را همگام‌سازی کنید.": "This plan is not available through any active API. Please sync availability."
+    "موجودی این پلن در هیچ API فعال تأیید نشد. لطفاً موجودی را همگام‌سازی کنید.": "This plan is not available through any active API. Please sync availability.",
+    " ساعت، ": " hours, ",
+    " دقیقه": " minutes",
+    " ساعت باقی مانده است.": " hours remaining.",
+    " روز و ": " days and ",
+    " ساعت": " hours",
+    "📊 آمار زمان و حجم سرور\nبرای مشاهده جزئیات، هر مورد را انتخاب کنید:": "📊 Server time and traffic statistics\nSelect an item to view details:",
+    "📊 آمار زمان و حجم سرور\nاطلاعات به‌روزرسانی شد:": "📊 Server time and traffic statistics\nInformation updated:"
 }
 
 def normalize_language(value):
