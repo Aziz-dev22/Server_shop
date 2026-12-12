@@ -4252,7 +4252,7 @@ async def my_servers(message: Message):
         await message.answer("شما هنوز سروری خریداری نکرده‌اید.", reply_markup=back_inline("back_main"))
         return
     kb = InlineKeyboardMarkup(inline_keyboard=[
-        [InlineKeyboardButton(text=f"🖥 {str(r[1] or 'سرور')} · {str(r[2] or '-')} · #{r[0]}", callback_data=f"svshow_{r[0]}")]
+        [InlineKeyboardButton(text=f"🖥 {str(r[1] or ('Server' if get_current_language() == LANG_EN else 'سرور'))} · {str(r[2] or '-')} · #{r[0]}", callback_data=f"svshow_{r[0]}")]
         for r in servers
     ] + dynamic_inline_rows("servers") + [[InlineKeyboardButton(text="🔙 منوی اصلی", callback_data="back_main")]])
     await message.answer("🖥 سرورهای شما\nبرای مدیریت، یک سرور را انتخاب کنید:", reply_markup=kb)
@@ -4269,7 +4269,7 @@ async def my_servers_list_callback(call: CallbackQuery):
         )
         servers = await cur.fetchall()
     kb = InlineKeyboardMarkup(inline_keyboard=[
-        [InlineKeyboardButton(text=f"🖥 {str(r[1] or 'سرور')} · {str(r[2] or '-')} · #{r[0]}", callback_data=f"svshow_{r[0]}")]
+        [InlineKeyboardButton(text=f"🖥 {str(r[1] or ('Server' if get_current_language() == LANG_EN else 'سرور'))} · {str(r[2] or '-')} · #{r[0]}", callback_data=f"svshow_{r[0]}")]
         for r in servers
     ] + dynamic_inline_rows("servers") + [[InlineKeyboardButton(text="🔙 منوی اصلی", callback_data="back_main")]])
     await call.message.edit_text("🖥 سرورهای شما\nیک سرور را برای مدیریت انتخاب کنید:", reply_markup=kb)
