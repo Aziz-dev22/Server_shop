@@ -506,7 +506,8 @@ ENGLISH_TEXT_REPLACEMENTS = {
     " روز و ": " days and ",
     " ساعت": " hours",
     "📊 آمار زمان و حجم سرور\nبرای مشاهده جزئیات، هر مورد را انتخاب کنید:": "📊 Server time and traffic statistics\nSelect an item to view details:",
-    "📊 آمار زمان و حجم سرور\nاطلاعات به‌روزرسانی شد:": "📊 Server time and traffic statistics\nInformation updated:"
+    "📊 آمار زمان و حجم سرور\nاطلاعات به‌روزرسانی شد:": "📊 Server time and traffic statistics\nInformation updated:",
+    "✅ سرور ساخته شد، اما ثبت نهایی سفارش با خطا مواجه شد و ادمین مطلع شد.\n\n": "✅ The server was created, but the order could not be finalized. The administrator has been notified.\n\n"
 }
 
 def normalize_language(value):
