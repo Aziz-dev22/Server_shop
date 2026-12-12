@@ -1,6 +1,20 @@
 # -*- coding: utf-8 -*-
 """Small, deterministic Persian/English localization primitives for the Telegram bot."""
 
+from contextvars import ContextVar
+
+_CURRENT_LANGUAGE = ContextVar("telegram_user_language", default="fa")
+
+def set_current_language(language):
+    return _CURRENT_LANGUAGE.set(normalize_language(language))
+
+def reset_current_language(token):
+    _CURRENT_LANGUAGE.reset(token)
+
+def get_current_language():
+    return normalize_language(_CURRENT_LANGUAGE.get())
+
+
 LANG_FA = "fa"
 LANG_EN = "en"
 SUPPORTED_LANGUAGES = {LANG_FA, LANG_EN}
