@@ -47,7 +47,9 @@ from aiogram.types import (
     FSInputFile,
 )
 from aiogram import BaseMiddleware
+from aiogram.client.session.middlewares.base import BaseRequestMiddleware
 from dotenv import load_dotenv
+from i18n import LANG_FA, LANG_EN, menu_label, normalize_language, tr, canonical_menu_text, get_current_language, set_current_language, reset_current_language, translate_text
 
 # ---------------------------------------------------------------------------
 # تنظیمات
@@ -346,6 +348,7 @@ async def init_db():
         await _safe_add_column(db, "product_orders", "amount_usd REAL NOT NULL DEFAULT 0")
         await _safe_add_column(db, "product_orders", "delivery_token_hash TEXT")
         await _safe_add_column(db, "users", "email TEXT")
+        await _safe_add_column(db, "users", "language TEXT")
         await _safe_add_column(db, "users", "email_verified INTEGER DEFAULT 0")
         await _safe_add_column(db, "product_orders", "user_id INTEGER")
         await _safe_add_column(db, "product_orders", "wallet_used_usd REAL DEFAULT 0")
@@ -2314,13 +2317,16 @@ async def dynamic_buttons_poller():
         await asyncio.sleep(20)
 
 
-def main_menu_kb(admin: bool):
+def main_menu_kb(admin: bool, language: str = None):
+    language = LANG_FA if admin else normalize_language(language or get_current_language())
     rows = [
-        [KeyboardButton(text="🛒 خرید سرور"), KeyboardButton(text="🖥 سرورهای من")],
-        [KeyboardButton(text="🛍 فروشگاه اکانت"), KeyboardButton(text="📦 سفارش‌های من")],
-        [KeyboardButton(text="💰 کیف پول"), KeyboardButton(text="👤 پروفایل")],
-        [KeyboardButton(text="🆘 پشتیبانی")],
+        [KeyboardButton(text=menu_label("🛒 خرید سرور", language)), KeyboardButton(text=menu_label("🖥 سرورهای من", language))],
+        [KeyboardButton(text=menu_label("🛍 فروشگاه اکانت", language)), KeyboardButton(text=menu_label("📦 سفارش‌های من", language))],
+        [KeyboardButton(text=menu_label("💰 کیف پول", language)), KeyboardButton(text=menu_label("👤 پروفایل", language))],
+        [KeyboardButton(text=menu_label("🆘 پشتیبانی", language))],
     ]
+    if not admin:
+        rows.append([KeyboardButton(text=menu_label("🌐 تغییر زبان", language))])
     for item in DYNAMIC_BUTTON_CACHE.get("main", []):
         rows.append([KeyboardButton(text=item["label"])])
     if admin:
@@ -2512,6 +2518,91 @@ async def admin_ip_price_save(message: Message, state: FSMContext):
 # ---------------------------------------------------------------------------
 PROJECT_DIR = Path(__file__).resolve().parent
 BACKUP_EXCLUDE_DIRS = {"__pycache__", ".git", ".venv", "venv", "node_modules", "backups"}
+
+class UserLanguageContextMiddleware(BaseMiddleware):
+    async def __call__(self, handler, event, data):
+        user = getattr(event, "from_user", None)
+        language = LANG_FA
+        if user and not is_admin(user.id):
+            try:
+                async with aiosqlite.connect(DB_PATH) as db:
+                    row = await (await db.execute("SELECT language FROM users WHERE telegram_id=?", (user.id,))).fetchone()
+                language = normalize_language(row[0] if row and row[0] else LANG_FA)
+            except Exception:
+                logger.exception("Unable to load Telegram user language for %s", user.id)
+        token = set_current_language(language)
+        try:
+            return await handler(event, data)
+        finally:
+            reset_current_language(token)
+
+
+class UserLanguageInputMiddleware(BaseMiddleware):
+    async def __call__(self, handler, event, data):
+        # Normalize English reply-keyboard labels before existing Persian filters run.
+        if isinstance(event, Message) and event.text:
+            normalized = canonical_menu_text(event.text)
+            if normalized != event.text:
+                event = event.model_copy(update={"text": normalized})
+        return await handler(event, data)
+
+
+class UserLanguageRequestMiddleware(BaseRequestMiddleware):
+    """Translate outgoing customer-facing Telegram text and keyboard labels.
+
+    Admin destinations are always kept in Persian. For background notifications,
+    the recipient language is loaded from the users table rather than relying on
+    the current update context.
+    """
+    async def __call__(self, make_request, bot, method):
+        language = get_current_language()
+        chat_id = getattr(method, "chat_id", None)
+        if chat_id is not None:
+            try:
+                recipient_id = int(chat_id)
+                if recipient_id in ADMIN_IDS:
+                    language = LANG_FA
+                else:
+                    async with aiosqlite.connect(DB_PATH) as db:
+                        row = await (await db.execute(
+                            "SELECT language FROM users WHERE telegram_id=?", (recipient_id,)
+                        )).fetchone()
+                    language = normalize_language(row[0] if row and row[0] else LANG_FA)
+            except (TypeError, ValueError):
+                pass
+            except Exception:
+                logger.exception("Unable to resolve outgoing message language")
+        if language == LANG_EN:
+            updates = {}
+            for field in ("text", "caption"):
+                value = getattr(method, field, None)
+                if isinstance(value, str):
+                    translated = translate_text(value, language)
+                    if translated != value:
+                        updates[field] = translated
+            markup = getattr(method, "reply_markup", None)
+            if markup is not None:
+                field = "inline_keyboard" if hasattr(markup, "inline_keyboard") else (
+                    "keyboard" if hasattr(markup, "keyboard") else None
+                )
+                if field:
+                    rows = getattr(markup, field)
+                    translated_rows = []
+                    for row in rows:
+                        translated_row = []
+                        for button in row:
+                            label = getattr(button, "text", None)
+                            if isinstance(label, str):
+                                translated_label = translate_text(label, language)
+                                if translated_label != label:
+                                    button = button.model_copy(update={"text": translated_label})
+                            translated_row.append(button)
+                        translated_rows.append(translated_row)
+                    updates["reply_markup"] = markup.model_copy(update={field: translated_rows})
+            if updates:
+                method = method.model_copy(update=updates)
+        return await make_request(bot, method)
+
 
 class MembershipMiddleware(BaseMiddleware):
     async def __call__(self, handler, event, data):
@@ -2776,12 +2867,45 @@ async def automatic_backup_poller(bot: Bot):
 @router.message(CommandStart())
 async def cmd_start(message: Message, state: FSMContext):
     await state.clear()
+    admin = is_admin(message.from_user.id)
     async with aiosqlite.connect(DB_PATH) as db:
         await ensure_user(db, message.from_user.id, message.from_user.username, message.from_user.full_name)
-    await message.answer(
-        "🌐 به فروشگاه سرور مجازی خوش آمدید!\n\nاز منوی زیر یکی از گزینه‌ها را انتخاب کنید.\nهمه قیمت‌ها به دلار آمریکا ($) نمایش داده می‌شوند.",
-        reply_markup=main_menu_kb(is_admin(message.from_user.id)),
-    )
+        row = await (await db.execute("SELECT language FROM users WHERE telegram_id=?", (message.from_user.id,))).fetchone()
+    language = LANG_FA if admin else (normalize_language(row[0]) if row and row[0] else None)
+    if language is None:
+        keyboard = InlineKeyboardMarkup(inline_keyboard=[
+            [InlineKeyboardButton(text="🇮🇷 فارسی", callback_data="user_lang_fa"), InlineKeyboardButton(text="🇬🇧 English", callback_data="user_lang_en")]
+        ])
+        await message.answer(tr("choose_language", LANG_FA), reply_markup=keyboard)
+        return
+    await message.answer(tr("welcome", language), reply_markup=main_menu_kb(admin, language))
+
+
+@router.callback_query(F.data.in_({"user_lang_fa", "user_lang_en"}))
+async def choose_user_language(call: CallbackQuery):
+    if is_admin(call.from_user.id):
+        language = LANG_FA
+    else:
+        language = LANG_EN if call.data.endswith("en") else LANG_FA
+    async with aiosqlite.connect(DB_PATH) as db:
+        await ensure_user(db, call.from_user.id, call.from_user.username, call.from_user.full_name)
+        await db.execute("UPDATE users SET language=? WHERE telegram_id=?", (language, call.from_user.id))
+        await db.commit()
+    await call.message.answer(tr("language_saved", language), reply_markup=main_menu_kb(is_admin(call.from_user.id), language))
+    await call.answer()
+
+
+@router.message(F.text == "🌐 تغییر زبان")
+async def change_user_language(message: Message):
+    if is_admin(message.from_user.id):
+        return
+    keyboard = InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="🇮🇷 فارسی", callback_data="user_lang_fa"), InlineKeyboardButton(text="🇬🇧 English", callback_data="user_lang_en")]
+    ])
+    async with aiosqlite.connect(DB_PATH) as db:
+        row = await (await db.execute("SELECT language FROM users WHERE telegram_id=?", (message.from_user.id,))).fetchone()
+    language = normalize_language(row[0] if row else LANG_FA)
+    await message.answer(tr("choose_language", language), reply_markup=keyboard)
 
 
 @router.message(Command("admin"))
@@ -4128,7 +4252,7 @@ async def my_servers(message: Message):
         await message.answer("شما هنوز سروری خریداری نکرده‌اید.", reply_markup=back_inline("back_main"))
         return
     kb = InlineKeyboardMarkup(inline_keyboard=[
-        [InlineKeyboardButton(text=f"🖥 {str(r[1] or 'سرور')} · {str(r[2] or '-')} · #{r[0]}", callback_data=f"svshow_{r[0]}")]
+        [InlineKeyboardButton(text=f"🖥 {str(r[1] or ('Server' if get_current_language() == LANG_EN else 'سرور'))} · {str(r[2] or '-')} · #{r[0]}", callback_data=f"svshow_{r[0]}")]
         for r in servers
     ] + dynamic_inline_rows("servers") + [[InlineKeyboardButton(text="🔙 منوی اصلی", callback_data="back_main")]])
     await message.answer("🖥 سرورهای شما\nبرای مدیریت، یک سرور را انتخاب کنید:", reply_markup=kb)
@@ -4145,7 +4269,7 @@ async def my_servers_list_callback(call: CallbackQuery):
         )
         servers = await cur.fetchall()
     kb = InlineKeyboardMarkup(inline_keyboard=[
-        [InlineKeyboardButton(text=f"🖥 {str(r[1] or 'سرور')} · {str(r[2] or '-')} · #{r[0]}", callback_data=f"svshow_{r[0]}")]
+        [InlineKeyboardButton(text=f"🖥 {str(r[1] or ('Server' if get_current_language() == LANG_EN else 'سرور'))} · {str(r[2] or '-')} · #{r[0]}", callback_data=f"svshow_{r[0]}")]
         for r in servers
     ] + dynamic_inline_rows("servers") + [[InlineKeyboardButton(text="🔙 منوی اصلی", callback_data="back_main")]])
     await call.message.edit_text("🖥 سرورهای شما\nیک سرور را برای مدیریت انتخاب کنید:", reply_markup=kb)
@@ -6651,8 +6775,12 @@ async def main():
     await init_db()
     await refresh_dynamic_buttons_cache()
     bot = Bot(token=BOT_TOKEN, default=DefaultBotProperties(parse_mode=ParseMode.HTML))
+    bot.session.middleware(UserLanguageRequestMiddleware())
     dp = Dispatcher(storage=MemoryStorage())
     dp.include_router(router)
+    router.message.outer_middleware(UserLanguageContextMiddleware())
+    router.message.outer_middleware(UserLanguageInputMiddleware())
+    router.callback_query.outer_middleware(UserLanguageContextMiddleware())
     router.message.middleware(MembershipMiddleware())
     router.callback_query.middleware(MembershipMiddleware())
 
