@@ -216,7 +216,11 @@ def menu_label(persian_label, language=LANG_FA):
     return MENU_TEXTS.get(persian_label, persian_label) if language == LANG_EN else persian_label
 
 def canonical_menu_text(text):
-    return ENGLISH_MENU_TO_FA.get(str(text or "").strip(), text)
+    value = str(text or "").strip()
+    if value in ENGLISH_MENU_TO_FA:
+        return ENGLISH_MENU_TO_FA[value]
+    reverse = {translated: source for source, translated in ENGLISH_TEXT_REPLACEMENTS.items()}
+    return reverse.get(value, text)
 
 def translate_text(text, language=None):
     """Translate known UI phrases while preserving dynamic values, IDs and API data."""
@@ -229,6 +233,7 @@ def translate_text(text, language=None):
         return ENGLISH_TEXT_REPLACEMENTS[text]
     # Replace longest phrases first so short labels cannot corrupt longer messages.
     for source, target in sorted(ENGLISH_TEXT_REPLACEMENTS.items(), key=lambda item: len(item[0]), reverse=True):
-        if source and source in text:
+        # Avoid replacing generic single words inside dynamic customer data.
+        if len(source.strip()) >= 7 and source in text:
             text = text.replace(source, target)
     return text
