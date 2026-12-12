@@ -48,7 +48,7 @@ from aiogram.types import (
 )
 from aiogram import BaseMiddleware
 from dotenv import load_dotenv
-from i18n import LANG_FA, LANG_EN, menu_label, normalize_language, tr, canonical_menu_text
+from i18n import LANG_FA, LANG_EN, menu_label, normalize_language, tr, canonical_menu_text, get_current_language, set_current_language, reset_current_language
 
 # ---------------------------------------------------------------------------
 # تنظیمات
@@ -2316,8 +2316,8 @@ async def dynamic_buttons_poller():
         await asyncio.sleep(20)
 
 
-def main_menu_kb(admin: bool, language: str = LANG_FA):
-    language = LANG_FA if admin else normalize_language(language)
+def main_menu_kb(admin: bool, language: str = None):
+    language = LANG_FA if admin else normalize_language(language or get_current_language())
     rows = [
         [KeyboardButton(text=menu_label("🛒 خرید سرور", language)), KeyboardButton(text=menu_label("🖥 سرورهای من", language))],
         [KeyboardButton(text=menu_label("🛍 فروشگاه اکانت", language)), KeyboardButton(text=menu_label("📦 سفارش‌های من", language))],
@@ -2517,6 +2517,24 @@ async def admin_ip_price_save(message: Message, state: FSMContext):
 # ---------------------------------------------------------------------------
 PROJECT_DIR = Path(__file__).resolve().parent
 BACKUP_EXCLUDE_DIRS = {"__pycache__", ".git", ".venv", "venv", "node_modules", "backups"}
+
+class UserLanguageContextMiddleware(BaseMiddleware):
+    async def __call__(self, handler, event, data):
+        user = getattr(event, "from_user", None)
+        language = LANG_FA
+        if user and not is_admin(user.id):
+            try:
+                async with aiosqlite.connect(DB_PATH) as db:
+                    row = await (await db.execute("SELECT language FROM users WHERE telegram_id=?", (user.id,))).fetchone()
+                language = normalize_language(row[0] if row and row[0] else LANG_FA)
+            except Exception:
+                logger.exception("Unable to load Telegram user language for %s", user.id)
+        token = set_current_language(language)
+        try:
+            return await handler(event, data)
+        finally:
+            reset_current_language(token)
+
 
 class UserLanguageInputMiddleware(BaseMiddleware):
     async def __call__(self, handler, event, data):
@@ -6701,7 +6719,9 @@ async def main():
     bot = Bot(token=BOT_TOKEN, default=DefaultBotProperties(parse_mode=ParseMode.HTML))
     dp = Dispatcher(storage=MemoryStorage())
     dp.include_router(router)
+    router.message.outer_middleware(UserLanguageContextMiddleware())
     router.message.outer_middleware(UserLanguageInputMiddleware())
+    router.callback_query.outer_middleware(UserLanguageContextMiddleware())
     router.message.middleware(MembershipMiddleware())
     router.callback_query.middleware(MembershipMiddleware())
 
