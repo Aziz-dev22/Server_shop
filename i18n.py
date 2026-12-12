@@ -477,7 +477,29 @@ ENGLISH_TEXT_REPLACEMENTS = {
     "این محصول نامعتبر است.": "This product is invalid.",
     "❌ قیمت نامعتبر است.": "❌ Invalid price.",
     "❌ مقدار نامعتبر است.": "❌ Invalid value.",
-    "در حال حاضر امکان خرید فعال نیست؛ اتصال سرویس‌دهنده توسط مدیریت تنظیم نشده است.": "Purchases are currently unavailable because the administrator has not configured a provider connection."
+    "در حال حاضر امکان خرید فعال نیست؛ اتصال سرویس‌دهنده توسط مدیریت تنظیم نشده است.": "Purchases are currently unavailable because the administrator has not configured a provider connection.",
+    "⚠️ پاسخ Hetzner هنگام ساخت سرور نامشخص بود. برای جلوگیری از ساخت سرور تکراری، تلاش مجدد انجام نشد و مبلغی از کیف پول شما کسر نشد. موضوع به ادمین گزارش شد؛ چند دقیقه بعد بخش «سرورهای من» را بررسی کنید.": "⚠️ Hetzner returned an uncertain result while creating the server. No retry was made to avoid creating a duplicate server, and nothing was deducted from your wallet. The administrator has been notified. Please check My Servers in a few minutes.",
+    "❌ Hetzner پارامترهای ساخت سرور را نپذیرفت (مثلاً سیستم‌عامل یا پلن). موضوع به ادمین گزارش شد؛ می‌توانید سیستم‌عامل دیگری را امتحان کنید. مبلغی کسر نشد.": "❌ Hetzner rejected the server creation parameters (for example, the operating system or plan). The administrator has been notified. You can try another operating system. Nothing was deducted.",
+    "این سرور IPv4 اصلی قابل تعویض ندارد یا API هتزنر اطلاعات مکان سرور را برنگرداند.": "This server has no replaceable primary IPv4 address, or the Hetzner API did not return the server location.",
+    "هتزنر IP جدید معتبری برنگرداند.": "Hetzner did not return a valid new IP address.",
+    "اتصال IP جدید ناموفق بود؛ IP قبلی دوباره متصل شد. علت API:": "Connecting the new IP failed; the previous IP was reconnected. API reason:",
+    "تغییر پسورد پس از ساخت روی DigitalOcean پشتیبانی نمی‌شود؛ فقط از طریق Rebuild ممکن است.": "Changing the password after creation is not supported on DigitalOcean. Use Rebuild instead.",
+    "تغییر پسورد پس از ساخت روی Gcore پشتیبانی نمی‌شود.": "Changing the password after creation is not supported on Gcore.",
+    "نصب مجدد روی Gcore هنوز پیاده‌سازی نشده.": "Reinstallation is not yet implemented for Gcore.",
+    "پایان مهلت اعتبار سرور؛ برای ادامه سرویس تمدید کنید یا درخواست حذف را ثبت کنید": "The server subscription has expired. Renew to continue the service or submit a deletion request.",
+    "سقف قطعی مصرف ۲۰ ترابایت تکمیل شد": "The hard 20 TB traffic limit has been reached",
+    "سقف ۲۰ ترابایت مصرف شده است.": "of the 20 TB quota has been used.",
+    "با رسیدن به ۲۰ ترابایت، سرور خودکار خاموش و برای تمدید/حذف به ادمین ارجاع می‌شود.": "When the 20 TB limit is reached, the server will be shut down automatically and referred to the administrator for renewal or deletion.",
+    "برای ادامه سرویس تمدید کنید یا درخواست حذف را ثبت کنید": "Renew to continue the service or submit a deletion request",
+    "عملیات این دکمه پشتیبانی نمی‌شود.": "This button action is not supported.",
+    "برای استفاده از ربات ابتدا در کانال زیر عضو شو و سپس «بررسی عضویت» را بزن.": "To use the bot, first join the channel below, then tap “Check membership”.",
+    "ابتدا باید عضو کانال شوی.": "You must join the channel first.",
+    "عضویت اجباری فعال نیست.": "Mandatory membership is not enabled.",
+    "عضویت تأیید شد؛ حالا /start را بزن.": "Membership verified. Now send /start.",
+    "هنوز عضویتت تأیید نشده است.": "Your channel membership has not been verified yet.",
+    "محصول فعال ثبت نشده است.": "No active products have been listed.",
+    "برای شروع خرید سرور، از منوی اصلی گزینه خرید سرور را انتخاب کنید.": "To start buying a server, select Buy Server from the main menu.",
+    "موجودی این پلن در هیچ API فعال تأیید نشد. لطفاً موجودی را همگام‌سازی کنید.": "This plan is not available through any active API. Please sync availability."
 }
 
 def normalize_language(value):
