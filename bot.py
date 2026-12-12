@@ -47,8 +47,9 @@ from aiogram.types import (
     FSInputFile,
 )
 from aiogram import BaseMiddleware
+from aiogram.client.session.middlewares.base import BaseRequestMiddleware
 from dotenv import load_dotenv
-from i18n import LANG_FA, LANG_EN, menu_label, normalize_language, tr, canonical_menu_text, get_current_language, set_current_language, reset_current_language
+from i18n import LANG_FA, LANG_EN, menu_label, normalize_language, tr, canonical_menu_text, get_current_language, set_current_language, reset_current_language, translate_text
 
 # ---------------------------------------------------------------------------
 # تنظیمات
@@ -2544,6 +2545,63 @@ class UserLanguageInputMiddleware(BaseMiddleware):
             if normalized != event.text:
                 event = event.model_copy(update={"text": normalized})
         return await handler(event, data)
+
+
+class UserLanguageRequestMiddleware(BaseRequestMiddleware):
+    """Translate outgoing customer-facing Telegram text and keyboard labels.
+
+    Admin destinations are always kept in Persian. For background notifications,
+    the recipient language is loaded from the users table rather than relying on
+    the current update context.
+    """
+    async def __call__(self, make_request, bot, method):
+        language = get_current_language()
+        chat_id = getattr(method, "chat_id", None)
+        if chat_id is not None:
+            try:
+                recipient_id = int(chat_id)
+                if recipient_id in ADMIN_IDS:
+                    language = LANG_FA
+                else:
+                    async with aiosqlite.connect(DB_PATH) as db:
+                        row = await (await db.execute(
+                            "SELECT language FROM users WHERE telegram_id=?", (recipient_id,)
+                        )).fetchone()
+                    language = normalize_language(row[0] if row and row[0] else LANG_FA)
+            except (TypeError, ValueError):
+                pass
+            except Exception:
+                logger.exception("Unable to resolve outgoing message language")
+        if language == LANG_EN:
+            updates = {}
+            for field in ("text", "caption"):
+                value = getattr(method, field, None)
+                if isinstance(value, str):
+                    translated = translate_text(value, language)
+                    if translated != value:
+                        updates[field] = translated
+            markup = getattr(method, "reply_markup", None)
+            if markup is not None:
+                field = "inline_keyboard" if hasattr(markup, "inline_keyboard") else (
+                    "keyboard" if hasattr(markup, "keyboard") else None
+                )
+                if field:
+                    rows = getattr(markup, field)
+                    translated_rows = []
+                    for row in rows:
+                        translated_row = []
+                        for button in row:
+                            label = getattr(button, "text", None)
+                            if isinstance(label, str):
+                                translated_label = translate_text(label, language)
+                                if translated_label != label:
+                                    button = button.model_copy(update={"text": translated_label})
+                            translated_row.append(button)
+                        translated_rows.append(translated_row)
+                    updates["reply_markup"] = markup.model_copy(update={field: translated_rows})
+            if updates:
+                method = method.model_copy(update=updates)
+        return await make_request(bot, method)
 
 
 class MembershipMiddleware(BaseMiddleware):
@@ -6717,6 +6775,7 @@ async def main():
     await init_db()
     await refresh_dynamic_buttons_cache()
     bot = Bot(token=BOT_TOKEN, default=DefaultBotProperties(parse_mode=ParseMode.HTML))
+    bot.session.middleware(UserLanguageRequestMiddleware())
     dp = Dispatcher(storage=MemoryStorage())
     dp.include_router(router)
     router.message.outer_middleware(UserLanguageContextMiddleware())
