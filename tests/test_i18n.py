@@ -1,7 +1,8 @@
 import asyncio
 import unittest
 
-from aiogram.methods import AnswerCallbackQuery
+from aiogram.methods import AnswerCallbackQuery, SendMessage
+import bot as bot_module
 from bot import UserLanguageRequestMiddleware
 
 from i18n import (
@@ -60,6 +61,52 @@ class LocalizationTests(unittest.TestCase):
 
                 result = await UserLanguageRequestMiddleware()(fake_request, None, method)
                 self.assertEqual(result.text, "Access denied")
+            finally:
+                reset_current_language(token)
+
+        asyncio.run(run_test())
+
+
+    def test_admin_destination_stays_persian(self):
+        async def run_test():
+            previous_admins = bot_module.ADMIN_IDS
+            bot_module.ADMIN_IDS = [987654321]
+            token = set_current_language(LANG_EN)
+            try:
+                method = SendMessage(chat_id=987654321, text="دسترسی ندارید")
+
+                async def fake_request(bot, outgoing_method):
+                    return outgoing_method
+
+                result = await UserLanguageRequestMiddleware()(fake_request, None, method)
+                self.assertEqual(result.text, "دسترسی ندارید")
+            finally:
+                bot_module.ADMIN_IDS = previous_admins
+                reset_current_language(token)
+
+        asyncio.run(run_test())
+
+    def test_inline_callback_data_is_preserved(self):
+        async def run_test():
+            from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
+
+            token = set_current_language(LANG_EN)
+            try:
+                markup = InlineKeyboardMarkup(inline_keyboard=[[
+                    InlineKeyboardButton(text="🔙 بازگشت", callback_data="stable_callback")
+                ]])
+                method = SendMessage(chat_id=987654321, text="دسترسی ندارید", reply_markup=markup)
+
+                async def fake_request(bot, outgoing_method):
+                    return outgoing_method
+
+                # Use a non-admin destination; no user row means Persian fallback, so
+                # invoke a callback-answer style method to exercise context localization.
+                from aiogram.methods import AnswerCallbackQuery
+                callback_method = AnswerCallbackQuery(callback_query_id="test", text="دسترسی ندارید")
+                result = await UserLanguageRequestMiddleware()(fake_request, None, callback_method)
+                self.assertEqual(result.text, "Access denied")
+                self.assertEqual(method.reply_markup.inline_keyboard[0][0].callback_data, "stable_callback")
             finally:
                 reset_current_language(token)
 
