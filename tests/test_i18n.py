@@ -90,6 +90,10 @@ class LocalizationTests(unittest.TestCase):
         async def run_test():
             from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 
+            previous_admins = bot_module.ADMIN_IDS
+            previous_db = bot_module.DB_PATH
+            bot_module.ADMIN_IDS = []
+            bot_module.DB_PATH = ":memory:"
             token = set_current_language(LANG_EN)
             try:
                 markup = InlineKeyboardMarkup(inline_keyboard=[[
@@ -100,14 +104,14 @@ class LocalizationTests(unittest.TestCase):
                 async def fake_request(bot, outgoing_method):
                     return outgoing_method
 
-                # Use a non-admin destination; no user row means Persian fallback, so
-                # invoke a callback-answer style method to exercise context localization.
-                from aiogram.methods import AnswerCallbackQuery
-                callback_method = AnswerCallbackQuery(callback_query_id="test", text="دسترسی ندارید")
-                result = await UserLanguageRequestMiddleware()(fake_request, None, callback_method)
+                result = await UserLanguageRequestMiddleware()(fake_request, None, method)
+                button = result.reply_markup.inline_keyboard[0][0]
                 self.assertEqual(result.text, "Access denied")
-                self.assertEqual(method.reply_markup.inline_keyboard[0][0].callback_data, "stable_callback")
+                self.assertEqual(button.text, "🔙 Back")
+                self.assertEqual(button.callback_data, "stable_callback")
             finally:
+                bot_module.ADMIN_IDS = previous_admins
+                bot_module.DB_PATH = previous_db
                 reset_current_language(token)
 
         asyncio.run(run_test())
