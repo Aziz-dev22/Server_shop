@@ -629,6 +629,49 @@ async def get_token_for_server(db, server_db_id: int, provider_type: str):
     return await get_active_token_for(db, provider_type)
 
 
+async def recover_hetzner_provider_for_server(db, server_db_id: int, hetzner_id: int):
+    """Find the Hetzner project that actually owns a server and repair stale provider_id mappings.
+
+    This is deliberately used only after Hetzner returns 404 for a known server ID;
+    normal operations do not scan every configured account.
+    """
+    cur = await db.execute(
+        "SELECT id, api_token FROM provider WHERE type='hetzner' AND api_token IS NOT NULL AND api_token<>'' ORDER BY id"
+    )
+    providers = await cur.fetchall()
+    for provider_id, candidate_token in providers:
+        try:
+            live = await HetznerAPI(candidate_token).get_server(int(hetzner_id))
+            if not isinstance(live, dict) or int(live.get("id", -1)) != int(hetzner_id):
+                continue
+        except HetznerAPIError as exc:
+            if exc.status_code == 404:
+                continue
+            logger.warning(
+                "Could not verify Hetzner server %s with provider %s: %s",
+                hetzner_id, provider_id, exc.describe(),
+            )
+            continue
+        except Exception as exc:
+            logger.warning(
+                "Could not verify Hetzner server %s with provider %s: %s",
+                hetzner_id, provider_id, exc,
+            )
+            continue
+
+        await db.execute(
+            "UPDATE servers SET provider_id=? WHERE id=? AND provider_type='hetzner'",
+            (provider_id, server_db_id),
+        )
+        await db.commit()
+        logger.info(
+            "Repaired Hetzner provider mapping for server DB #%s (remote ID %s): provider_id=%s",
+            server_db_id, hetzner_id, provider_id,
+        )
+        return candidate_token, provider_id
+    return None, None
+
+
 async def get_enabled_provider_types(db):
     """لیست انواع سرویس‌دهنده‌هایی که هم‌اکنون یک API فعال دارند (هتزنر، دیجیتال‌اوشن، ولتر، جی‌کور)."""
     cur = await db.execute("SELECT DISTINCT type FROM provider WHERE active=1")
@@ -4464,6 +4507,40 @@ async def server_action(call: CallbackQuery):
             )
             await call.answer()
             return
+    except HetznerAPIError as e:
+        # A stale provider_id can make a valid remote server look missing (404).
+        # Search every configured Hetzner project once, repair the mapping, and retry
+        # only the requested power operation. Never fall back blindly to the sales token.
+        if provider_type == "hetzner" and e.status_code == 404 and action in ("on", "off", "reboot"):
+            try:
+                async with aiosqlite.connect(DB_PATH) as db:
+                    recovered_token, recovered_provider_id = await recover_hetzner_provider_for_server(
+                        db, server_db_id, int(hetzner_id)
+                    )
+                if recovered_token:
+                    recovered_api = HetznerAPI(recovered_token)
+                    recovered_action = {"on": "poweron", "off": "poweroff", "reboot": "reboot"}[action]
+                    await recovered_api.power_action(hetzner_id, recovered_action)
+                    await call.answer("✅ اتصال حساب صحیح شناسایی و دستور با موفقیت ارسال شد")
+                    logger.info(
+                        "Recovered power action for server DB #%s via Hetzner provider %s",
+                        server_db_id, recovered_provider_id,
+                    )
+                    return
+                await call.message.answer(
+                    "❌ سرور با این شناسه در هیچ‌یک از حساب‌های Hetzner ثبت‌شده پیدا نشد. "
+                    "شناسه سرور یا حساب ارائه‌دهنده در پنل Hetzner تغییر کرده/حذف شده است؛ "
+                    "هیچ اطلاعاتی در دیتابیس حذف یا بازنویسی نشد."
+                )
+                await call.answer()
+                return
+            except Exception as recovery_error:
+                logger.exception("Hetzner provider recovery failed for server DB #%s", server_db_id)
+                await call.message.answer(f"❌ بازیابی حساب Hetzner ناموفق بود: {recovery_error}")
+                await call.answer()
+                return
+        await call.message.answer(f"❌ خطا: {e}")
+        await call.answer()
     except Exception as e:
         await call.message.answer(f"❌ خطا: {e}")
         await call.answer()
