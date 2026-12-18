@@ -5444,7 +5444,7 @@ async def admin_server_owner_save(message: Message, state: FSMContext):
     if not is_admin(message.from_user.id):
         await state.clear()
         return
-    if (message.text or "").strip().lower() == "/cancel":
+    if (message.text or "").strip().lower() in {"/cancel", "لغو", "❌ لغو عملیات"}:
         await state.clear()
         await message.answer("عملیات تعیین مالک لغو شد.", reply_markup=main_menu_kb(True))
         return
@@ -5452,48 +5452,90 @@ async def admin_server_owner_save(message: Message, state: FSMContext):
     if not raw_id.isdigit():
         await message.answer("شناسه تلگرام باید فقط عدد باشد. دوباره ارسال کنید یا /cancel بزنید.")
         return
+
     target_id = int(raw_id)
     data = await state.get_data()
     sid = data.get("owner_server_id")
-    async with aiosqlite.connect(DB_PATH) as db:
-        cur = await db.execute("SELECT id, name, user_id, hetzner_id, COALESCE(provider_type,'hetzner'), provider_id FROM servers WHERE id=?", (sid,))
-        server = await cur.fetchone()
-        user = await get_user(db, target_id)
-        if not server:
-            await state.clear()
-            await message.answer("سرور پیدا نشد؛ فهرست سرورها را دوباره باز کنید.")
-            return
-        if not user:
-            await message.answer("این کاربر در ربات ثبت نشده است. از او بخواهید ابتدا ربات را Start کند، سپس شناسه را دوباره بفرستید.")
-            return
-        old_owner = server[2]
-        target_is_admin = int(target_id in ADMIN_IDS)
-        # Apply ownership to every local row representing this same provider server.
-        # This prevents an older duplicate row from retaining the admin protection flag.
-        await db.execute(
-            "UPDATE servers SET user_id=?, is_admin_owned=?, is_protected=?, "
-            "source=CASE WHEN source IN ('external','external_assigned') THEN 'external_assigned' "
-            "WHEN ?=1 THEN 'admin' ELSE 'admin_transferred' END "
-            "WHERE id=? OR (hetzner_id=? AND COALESCE(provider_type,'hetzner')=? AND COALESCE(provider_id,0)=COALESCE(?,0))",
-            (target_id, target_is_admin, target_is_admin, target_is_admin, sid,
-             server[3], server[4], server[5]),
-        )
-        await db.commit()
-    await state.clear()
-    await message.answer(
-        f"✅ مالکیت سرور با موفقیت ثبت شد.\nسرور: {server[1] or sid}\n"
-        f"مالک قبلی: {old_owner if old_owner is not None else 'بدون مالک'}\nمالک جدید: {target_id}",
-        reply_markup=main_menu_kb(True),
-    )
+    if not sid:
+        await state.clear()
+        await message.answer("❌ اطلاعات سرور برای این عملیات پیدا نشد. دوباره از فهرست سرورها شروع کنید.")
+        return
+
     try:
-        await message.bot.send_message(target_id, f"👤 یک سرور به حساب شما اختصاص داده شد: {server[1] or sid} (شناسه سرور: #{sid})")
-    except Exception:
-        pass
-    if old_owner and old_owner != target_id:
+        async with aiosqlite.connect(DB_PATH) as db:
+            cur = await db.execute(
+                "SELECT id, name, user_id, hetzner_id, COALESCE(provider_type,'hetzner'), provider_id "
+                "FROM servers WHERE id=?", (sid,)
+            )
+            server = await cur.fetchone()
+            if not server:
+                await state.clear()
+                await message.answer("سرور پیدا نشد؛ فهرست سرورها را دوباره باز کنید.")
+                return
+
+            user = await get_user(db, target_id)
+            if not user:
+                await message.answer(
+                    "این کاربر در ربات ثبت نشده است. از او بخواهید ابتدا ربات را Start کند، "
+                    "سپس شناسه را دوباره بفرستید."
+                )
+                return
+
+            old_owner = server[2]
+            target_is_admin = 1 if target_id in ADMIN_IDS else 0
+
+            # Update the selected row first. This is the authoritative local server record.
+            await db.execute(
+                "UPDATE servers SET user_id=?, is_admin_owned=?, is_protected=?, "
+                "source=CASE WHEN source IN ('external','external_assigned') THEN 'external_assigned' "
+                "WHEN ?=1 THEN 'admin' ELSE 'admin_transferred' END WHERE id=?",
+                (target_id, target_is_admin, target_is_admin, target_is_admin, sid),
+            )
+
+            # Keep any duplicate local records for the same provider resource in sync.
+            remote_id, provider_type, provider_id = server[3], server[4], server[5]
+            if remote_id is not None:
+                await db.execute(
+                    "UPDATE servers SET user_id=?, is_admin_owned=?, is_protected=?, "
+                    "source=CASE WHEN source IN ('external','external_assigned') THEN 'external_assigned' "
+                    "WHEN ?=1 THEN 'admin' ELSE 'admin_transferred' END "
+                    "WHERE id<>? AND hetzner_id=? "
+                    "AND COALESCE(provider_type,'hetzner')=? "
+                    "AND COALESCE(provider_id,0)=COALESCE(?,0)",
+                    (target_id, target_is_admin, target_is_admin, target_is_admin,
+                     sid, remote_id, provider_type, provider_id),
+                )
+            await db.commit()
+
+        await state.clear()
+        await message.answer(
+            f"✅ مالکیت سرور با موفقیت ثبت شد.\nسرور: {server[1] or sid}\n"
+            f"مالک قبلی: {old_owner if old_owner is not None else 'بدون مالک'}\nمالک جدید: {target_id}",
+            reply_markup=main_menu_kb(True),
+        )
         try:
-            await message.bot.send_message(old_owner, f"ℹ️ مالکیت سرور «{server[1] or sid}» به کاربر دیگری منتقل شد.")
+            await message.bot.send_message(
+                target_id,
+                f"👤 یک سرور به حساب شما اختصاص داده شد: {server[1] or sid} (شناسه سرور: #{sid})"
+            )
         except Exception:
-            pass
+            logger.warning("Could not notify new owner %s for server %s", target_id, sid, exc_info=True)
+        if old_owner and old_owner != target_id:
+            try:
+                await message.bot.send_message(
+                    old_owner,
+                    f"ℹ️ مالکیت سرور «{server[1] or sid}» به کاربر دیگری منتقل شد."
+                )
+            except Exception:
+                logger.warning("Could not notify previous owner %s for server %s", old_owner, sid, exc_info=True)
+
+    except Exception as exc:
+        logger.exception("Server ownership transfer failed: server_id=%s target_user_id=%s", sid, target_id)
+        await message.answer(
+            "❌ ثبت مالکیت انجام نشد و هیچ موفقیتی تأیید نشده است.\n"
+            f"جزئیات خطا: {str(exc)[:700]}\n"
+            "شناسه را دوباره ارسال کنید یا /cancel بزنید."
+        )
 
 
 @router.callback_query(F.data.startswith("admsvshow_"))
