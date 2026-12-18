@@ -1873,102 +1873,146 @@ async def compute_price_usd(db, pricing: dict, type_name: str, location: str, ma
 
 async def resolve_external_hetzner_renewal_price(db, server_db_id: int, hetzner_id: int,
                                                 provider_type: str = "hetzner"):
-    """Resolve renewal price for any imported Hetzner server, independently of sales-plan state.
-
-    Existing plan markup is preferred (active plans first, then inactive plans).
-    If no matching plan exists, use the server's stored markup, then the configurable
-    default_hetzner_markup_percent setting (20% by default). This keeps renewal of
-    already-owned servers independent from the catalogue used for new sales.
-    """
+    """Calculate a renewal price for an existing Hetzner server without requiring a sales plan."""
     if provider_type != "hetzner" or not hetzner_id:
+        logger.warning("Renewal price skipped: unsupported provider or missing remote id (db=%s)", server_db_id)
         return None
+
+    meta = await (await db.execute(
+        "SELECT server_type, location, markup_percent, provider_id FROM servers WHERE id=?",
+        (server_db_id,),
+    )).fetchone()
+    if not meta:
+        logger.warning("Renewal price skipped: local server row %s not found", server_db_id)
+        return None
+    saved_type, saved_location, saved_markup, saved_provider_id = meta
 
     token = await get_token_for_server(db, server_db_id, provider_type)
     if not token:
+        logger.warning("Renewal price failed: no Hetzner API token for local server %s", server_db_id)
+        return None
+
+    api = HetznerAPI(token)
+    live = None
+    try:
+        live = await api.get_server(int(hetzner_id))
+    except Exception as first_exc:
+        logger.warning("Hetzner get_server failed for remote server %s using provider %s: %s",
+                       hetzner_id, saved_provider_id, first_exc)
+        # Imported servers can be associated with an outdated project token.
+        recovered_token, recovered_provider_id = await recover_hetzner_provider_for_server(
+            db, server_db_id, int(hetzner_id)
+        )
+        if recovered_token:
+            token = recovered_token
+            api = HetznerAPI(token)
+            try:
+                live = await api.get_server(int(hetzner_id))
+            except Exception as retry_exc:
+                logger.warning("Hetzner get_server retry failed for server %s: %s", hetzner_id, retry_exc)
+
+    type_name = saved_type or ""
+    location = saved_location or ""
+    if isinstance(live, dict):
+        st = live.get("server_type") or {}
+        if isinstance(st, dict):
+            type_name = st.get("name") or type_name
+        elif st:
+            type_name = str(st)
+        loc = live.get("location") or {}
+        if isinstance(loc, dict):
+            location = loc.get("name") or location
+        elif loc:
+            location = str(loc)
+        if not location:
+            dc = live.get("datacenter") or {}
+            if isinstance(dc, dict):
+                dc_loc = dc.get("location") or {}
+                location = (dc_loc.get("name") if isinstance(dc_loc, dict) else str(dc_loc or "")) or dc.get("name") or location
+
+    if not type_name:
+        logger.warning("Renewal price failed: server type unavailable for Hetzner server %s", hetzner_id)
         return None
 
     try:
-        api = HetznerAPI(token)
-        live = await api.get_server(int(hetzner_id))
-        st = live.get("server_type") or {}
-        type_name = st.get("name") if isinstance(st, dict) else str(st or "")
-        live_loc = live.get("location") or {}
-        location = live_loc.get("name") if isinstance(live_loc, dict) else str(live_loc or "")
-        if not location:
-            dc = live.get("datacenter") or {}
-            location = ((dc.get("location") or {}).get("name") or dc.get("name") or "")
-        if not type_name:
-            logger.warning("Hetzner server %s has no detectable server type", hetzner_id)
-            return None
         pricing = await api.pricing()
     except Exception as exc:
-        logger.warning("Could not resolve live renewal price for Hetzner server %s: %s", hetzner_id, exc)
+        logger.warning("Hetzner pricing API failed for server %s: %s", hetzner_id, exc)
         return None
 
-    # A plan is a sales-catalogue entry, not a prerequisite for renewing an existing server.
+    # Match the exact type first. Location mismatch must not block renewal:
+    # Hetzner may return a location alias or omit a location-specific price.
+    price_row = find_type_price(pricing, type_name, location) if location else None
+    if not price_row:
+        for item in pricing.get("server_types", []) or []:
+            if str(item.get("name", "")).casefold() == str(type_name).casefold():
+                candidates = item.get("prices") or []
+                if location:
+                    price_row = next((p for p in candidates if str(p.get("location", "")).casefold() == str(location).casefold()), None)
+                if not price_row and candidates:
+                    price_row = candidates[0]
+                if price_row:
+                    break
+    if not price_row:
+        logger.warning("Renewal price failed: no Hetzner price row for type=%s location=%s server=%s",
+                       type_name, location, hetzner_id)
+        return None
+
+    monthly = price_row.get("price_monthly") or {}
+    gross = monthly.get("gross")
+    if gross is None:
+        gross = monthly.get("net")
+    try:
+        gross = float(gross)
+    except (TypeError, ValueError):
+        logger.warning("Renewal price failed: invalid monthly price for type=%s: %r", type_name, monthly)
+        return None
+    if gross <= 0:
+        return None
+
     plans = await (await db.execute(
-        "SELECT markup_percent, title FROM plans "
-        "WHERE server_type=? AND (provider_type='hetzner' OR provider_type IS NULL OR provider_type='') "
-        "ORDER BY CASE WHEN active=1 THEN 0 ELSE 1 END, "
-        "CASE WHEN location=? THEN 0 WHEN location IS NULL OR location='' THEN 1 ELSE 2 END, id DESC",
+        "SELECT markup_percent, title FROM plans WHERE server_type=? "
+        "AND (provider_type='hetzner' OR provider_type IS NULL OR provider_type='') "
+        "ORDER BY active DESC, CASE WHEN location=? THEN 0 WHEN location IS NULL OR location='' THEN 1 ELSE 2 END, id DESC",
         (type_name, location),
     )).fetchall()
 
-    price_row = find_type_price(pricing, type_name, location)
-    if not price_row:
-        # Hetzner may omit a location-specific row in some account responses.
-        # Fall back only to another price for the same exact server type.
-        type_rows = [x for x in pricing.get("server_types", []) if x.get("name") == type_name]
-        candidates = [p for item in type_rows for p in (item.get("prices") or [])]
-        if candidates:
-            price_row = candidates[0]
-    if not price_row:
-        logger.warning("No live Hetzner price found for server type %s (server %s)", type_name, hetzner_id)
-        return None
+    default_markup_raw = await get_setting(db, "default_hetzner_markup_percent", "20")
+    try:
+        default_markup = float(default_markup_raw)
+    except (TypeError, ValueError):
+        default_markup = 20.0
+    if plans and plans[0][0] is not None:
+        markup_percent = float(plans[0][0])
+        plan_title = plans[0][1] or type_name
+    elif saved_markup is not None:
+        markup_percent = float(saved_markup)
+        plan_title = type_name
+    else:
+        markup_percent = default_markup
+        plan_title = type_name
 
     try:
-        gross = (price_row.get("price_monthly") or {}).get("gross")
-        if gross is None:
-            return None
-
-        stored = await (await db.execute(
-            "SELECT markup_percent FROM servers WHERE id=?", (server_db_id,)
-        )).fetchone()
-        configured_default = await get_setting(db, "default_hetzner_markup_percent", "20")
-        try:
-            fallback_markup = float(configured_default)
-        except (TypeError, ValueError):
-            fallback_markup = 20.0
-
-        if plans:
-            markup_percent = float(plans[0][0] if plans[0][0] is not None else fallback_markup)
-            plan_title = plans[0][1] or type_name
-        elif stored and stored[0] is not None:
-            markup_percent = float(stored[0])
-            plan_title = type_name
-        else:
-            markup_percent = fallback_markup
-            plan_title = type_name
-
         rate = await get_eur_usd_rate(db)
         base_usd = to_usd(gross, pricing.get("currency", "EUR"), rate)
-        renewal_price = round(base_usd * (1 + markup_percent / 100.0), 2)
-        if renewal_price <= 0:
-            return None
-
-        await db.execute(
-            "UPDATE servers SET monthly_price=?, markup_percent=?, "
-            "plan_title=CASE WHEN plan_title IS NULL OR plan_title='' "
-            "OR plan_title IN ('ساخته‌شده خارج از ربات','پلن شناسایی‌نشده') THEN ? ELSE plan_title END, "
-            "server_type=?, location=CASE WHEN ?<>'' THEN ? ELSE location END "
-            "WHERE id=?",
-            (renewal_price, markup_percent, plan_title, type_name, location, location, server_db_id),
-        )
-        await db.commit()
-        return renewal_price
+        renewal_price = round(float(base_usd) * (1 + markup_percent / 100.0), 2)
     except Exception as exc:
-        logger.exception("Could not calculate/persist renewal price for Hetzner server %s: %s", hetzner_id, exc)
+        logger.exception("Renewal currency conversion failed for Hetzner server %s: %s", hetzner_id, exc)
         return None
+    if renewal_price <= 0:
+        return None
+
+    await db.execute(
+        "UPDATE servers SET monthly_price=?, markup_percent=?, server_type=?, "
+        "plan_title=CASE WHEN plan_title IS NULL OR plan_title='' "
+        "OR plan_title IN ('ساخته‌شده خارج از ربات','پلن شناسایی‌نشده') THEN ? ELSE plan_title END, "
+        "location=CASE WHEN ?<>'' THEN ? ELSE location END WHERE id=?",
+        (renewal_price, markup_percent, type_name, plan_title, location, location, server_db_id),
+    )
+    await db.commit()
+    logger.info("Resolved renewal price for local server %s (Hetzner %s, %s/%s): $%.2f, markup %.2f%%",
+                server_db_id, hetzner_id, type_name, location, renewal_price, markup_percent)
+    return renewal_price
 
 
 # ---------------------------------------------------------------------------
@@ -5372,20 +5416,20 @@ async def sync_hetzner_servers(db, api: "HetznerAPI", provider_id=None):
             owner = existing[0][1]
             source = "external_assigned" if owner is not None else "external"
             await db.execute(
-                "UPDATE servers SET provider_id=?, name=?, ip=?, location=?, status=?, created_at=COALESCE(created_at,?), "
+                "UPDATE servers SET provider_id=?, name=?, ip=?, location=?, server_type=?, status=?, created_at=COALESCE(created_at,?), "
                 "expires_at=COALESCE(expires_at,?), monthly_price=CASE WHEN monthly_price IS NULL OR monthly_price<=0 THEN ? ELSE monthly_price END, "
                 "plan_title=CASE WHEN plan_title IS NULL OR plan_title='' OR plan_title IN ('ساخته‌شده خارج از ربات','پلن شناسایی‌نشده') THEN ? ELSE plan_title END, "
                 "source=? WHERE id=?",
-                (provider_id, server.get("name"), ip, loc, server.get("status", "unknown"), server_created,
+                (provider_id, server.get("name"), ip, loc, type_name or None, server.get("status", "unknown"), server_created,
                  expiry, monthly_price, plan_title, source, local_id),
             )
             continue
 
         await db.execute(
-            "INSERT INTO servers (user_id, hetzner_id, name, ip, location, plan_title, os_image, root_password, status, created_at, expires_at, monthly_price, provider_id, provider_type, is_admin_owned, is_protected, source) "
-            "VALUES (NULL,?,?,?,?,?,?,?,?,?,?,?,?, 'hetzner',0,0,'external')",
+            "INSERT INTO servers (user_id, hetzner_id, name, ip, location, plan_title, os_image, root_password, status, created_at, expires_at, monthly_price, provider_id, provider_type, is_admin_owned, is_protected, source, server_type) "
+            "VALUES (NULL,?,?,?,?,?,?,?,?,?,?,?,?, 'hetzner',0,0,'external',?)",
             (sid, server.get("name"), ip, loc, plan_title, (server.get("image") or {}).get("name", "-"),
-             "-", server.get("status", "unknown"), server_created, expiry, monthly_price, provider_id),
+             "-", server.get("status", "unknown"), server_created, expiry, monthly_price, provider_id, type_name or None),
         )
         added += 1
 
