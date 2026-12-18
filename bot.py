@@ -5456,7 +5456,7 @@ async def admin_server_owner_save(message: Message, state: FSMContext):
     data = await state.get_data()
     sid = data.get("owner_server_id")
     async with aiosqlite.connect(DB_PATH) as db:
-        cur = await db.execute("SELECT id, name, user_id FROM servers WHERE id=?", (sid,))
+        cur = await db.execute("SELECT id, name, user_id, hetzner_id, COALESCE(provider_type,'hetzner'), provider_id FROM servers WHERE id=?", (sid,))
         server = await cur.fetchone()
         user = await get_user(db, target_id)
         if not server:
