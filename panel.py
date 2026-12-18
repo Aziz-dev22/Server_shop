@@ -547,11 +547,41 @@ async def users_list(request: Request):
     sess = get_session(request)
     if not sess:
         return RedirectResponse("/login")
+
+    # جستجو با یوزرنیم تلگرام (با یا بدون @) یا شناسه عددی دقیق
+    search = str(request.query_params.get("q", "") or "").strip()
+    username_query = search.lstrip("@").strip().lower()
+    params = []
+    where = ""
+    if username_query:
+        if username_query.isdigit():
+            where = "WHERE telegram_id = ? OR instr(lower(COALESCE(username,'')), ?) > 0"
+            params = [int(username_query), username_query]
+        else:
+            where = "WHERE instr(lower(COALESCE(username,'')), ?) > 0"
+            params = [username_query]
+
     async with aiosqlite.connect(DB_PATH) as db:
         cur = await db.execute(
-            "SELECT telegram_id, username, full_name, balance, is_banned FROM users ORDER BY telegram_id DESC LIMIT 300"
+            f"""
+            SELECT u.telegram_id, u.username, u.full_name, u.balance, u.is_banned
+            FROM users u
+            {where}
+            ORDER BY
+              CASE WHEN COALESCE(u.balance, 0) > 0 OR EXISTS (
+                SELECT 1 FROM servers s
+                WHERE s.user_id = u.telegram_id
+                  AND lower(COALESCE(s.status, '')) IN ('running', 'active', 'on')
+              ) THEN 0 ELSE 1 END,
+              CASE WHEN COALESCE(u.balance, 0) > 0 THEN 0 ELSE 1 END,
+              COALESCE(u.balance, 0) DESC,
+              u.telegram_id DESC
+            LIMIT 300
+            """,
+            params,
         )
         users = await cur.fetchall()
+
     rows = "".join(
         f"<tr><td>{u[0]}</td><td>{esc(u[2])}</td><td>@{esc(u[1])}</td><td>{core.fmt_price(u[3])}</td>"
         f"<td>{'<span class=badge off>مسدود</span>' if u[4] else '<span class=badge ok>عادی</span>'}</td>"
@@ -560,10 +590,18 @@ async def users_list(request: Request):
     )
     body = f"""
     <h1><span class="page-icon icon-purple">👥</span> کاربران ({len(users)})</h1>
-    <div class="card"><table>
-      <tr><th>شناسه</th><th>نام</th><th>یوزرنیم</th><th>موجودی</th><th>وضعیت</th><th></th></tr>
-      {rows or "<tr><td colspan=6>کاربری ثبت نشده.</td></tr>"}
-    </table></div>
+    <div class="card">
+      <form method="get" action="/users" style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-bottom:16px">
+        <input name="q" value="{esc(search)}" placeholder="جستجو با نام کاربری یا شناسه عددی تلگرام" style="flex:1;min-width:220px;margin:0">
+        <button class="btn" type="submit">🔎 جستجو</button>
+        <a class="btn gray" href="/users">پاک‌کردن</a>
+      </form>
+      <p style="color:var(--txt-dim);font-size:12px">کاربران دارای موجودی مثبت یا سرور فعال در ابتدای فهرست نمایش داده می‌شوند.</p>
+      <div class="table-wrap"><table>
+        <tr><th>شناسه</th><th>نام</th><th>یوزرنیم</th><th>موجودی</th><th>وضعیت</th><th></th></tr>
+        {rows or "<tr><td colspan=6>کاربری مطابق جستجو پیدا نشد.</td></tr>"}
+      </table></div>
+    </div>
     """
     return page("کاربران", body, "/users")
 
