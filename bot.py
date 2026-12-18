@@ -5153,65 +5153,170 @@ async def my_orders(message: Message):
 
 # ---------------------------------------------------------------------------
 # پنل ادمین: کاربران / سفارش‌ها / آمار
-# ---------------------------------------------------------------------------
-@router.callback_query(F.data == "adm_stats")
-async def adm_stats(call: CallbackQuery):
-    if not is_admin(call.from_user.id):
-        return
-    async with aiosqlite.connect(DB_PATH) as db:
-        users_c = (await (await db.execute("SELECT COUNT(*) FROM users")).fetchone())[0]
-        servers_c = (await (await db.execute("SELECT COUNT(*) FROM servers")).fetchone())[0]
-        orders_c = (await (await db.execute("SELECT COUNT(*) FROM orders")).fetchone())[0]
-        revenue = (await (await db.execute("SELECT COALESCE(SUM(price),0) FROM orders")).fetchone())[0]
-    await call.message.edit_text(
-        f"📊 آمار کلی\n\nکاربران: {users_c}\nسرورها: {servers_c}\nسفارش‌ها: {orders_c}\nدرآمد کل: {fmt_price(revenue)}",
-        reply_markup=back_inline(),
-    )
-    await call.answer()
+class AdminUserSearch(StatesGroup):
+    waiting_query = State()
 
 
-@router.callback_query(F.data == "adm_users")
-async def adm_users(call: CallbackQuery):
+async def render_admin_users(call: CallbackQuery, page: int = 0, query: str = ""):
     if not is_admin(call.from_user.id):
         return
+    page = max(0, int(page))
+    query = (query or "").strip()
+    where = ""
+    params = []
+    if query:
+        term = query.lstrip("@")
+        where = "WHERE (COALESCE(u.username,'') LIKE ? OR COALESCE(u.full_name,'') LIKE ? OR CAST(u.telegram_id AS TEXT) LIKE ?)"
+        like = f"%{term}%"
+        params = [like, like, like]
+
     async with aiosqlite.connect(DB_PATH) as db:
+        total = (await (await db.execute(
+            f"SELECT COUNT(*) FROM users u {where}", params
+        )).fetchone())[0]
+        pages = max(1, (total + 19) // 20)
+        page = min(page, pages - 1)
         cur = await db.execute(
-            "SELECT telegram_id, full_name, balance, is_banned FROM users ORDER BY telegram_id DESC LIMIT 40"
+            f"SELECT u.telegram_id, u.full_name, u.username, u.balance, u.is_banned, "
+            f"(SELECT COUNT(*) FROM servers s WHERE s.user_id=u.telegram_id) AS server_count "
+            f"FROM users u {where} "
+            f"ORDER BY CASE WHEN COALESCE(u.balance,0)>0 OR EXISTS "
+            f"(SELECT 1 FROM servers sx WHERE sx.user_id=u.telegram_id) THEN 1 ELSE 0 END DESC, "
+            f"COALESCE(u.balance,0) DESC, server_count DESC, u.telegram_id DESC "
+            f"LIMIT 20 OFFSET ?",
+            params + [page * 20],
         )
         users = await cur.fetchall()
+
     if not users:
-        await call.message.edit_text("کاربری ثبت نشده است.", reply_markup=back_inline())
+        text = "🔎 کاربری با این مشخصات پیدا نشد." if query else "کاربری ثبت نشده است."
+        kb = InlineKeyboardMarkup(inline_keyboard=[
+            [InlineKeyboardButton(text="🔍 جستجوی کاربر", callback_data="adm_users_search")],
+            [InlineKeyboardButton(text="🔙 بازگشت", callback_data="adm_back")],
+        ])
+        await call.message.edit_text(text, reply_markup=kb)
         await call.answer()
         return
+
     kb_rows = []
     for u in users:
-        ban_mark = "🚫 " if u[3] else ""
-        label = f"{ban_mark}{u[1] or 'بدون‌نام'} | {u[0]} | {fmt_price(u[2])}"
-        kb_rows.append([InlineKeyboardButton(text=label, callback_data=f"adu_{u[0]}")])
+        tid, full_name, username, balance, banned, server_count = u
+        marks = ("🚫 " if banned else "") + ("💰 " if float(balance or 0) > 0 else "") + ("🖥 " if server_count else "")
+        label = f"{marks}{(full_name or username or 'بدون‌نام')} | {tid} | {fmt_price(balance or 0)}"
+        kb_rows.append([InlineKeyboardButton(text=label[:60], callback_data=f"adu_{tid}")])
+
+    nav = []
+    if page > 0:
+        nav.append(InlineKeyboardButton(text="⬅️ قبلی", callback_data=f"adm_users_page_{page-1}"))
+    nav.append(InlineKeyboardButton(text=f"صفحه {page+1}/{pages}", callback_data="adm_users_noop"))
+    if page + 1 < pages:
+        nav.append(InlineKeyboardButton(text="بعدی ➡️", callback_data=f"adm_users_page_{page+1}"))
+    kb_rows.append(nav)
+    kb_rows.append([InlineKeyboardButton(text="🔍 جستجو با نام، یوزرنیم یا آیدی", callback_data="adm_users_search")])
+    if query:
+        kb_rows.append([InlineKeyboardButton(text="❌ پاک‌کردن جستجو", callback_data="adm_users_clear")])
     kb_rows.append([InlineKeyboardButton(text="🔙 بازگشت", callback_data="adm_back")])
+
+    heading = f"👥 کاربران | {total} نفر | صفحه {page+1} از {pages}"
+    if query:
+        heading += f"\n🔎 جستجو: {query}"
+    heading += "\n💰 دارای موجودی  🖥 دارای سرور  (این کاربران ابتدا نمایش داده می‌شوند)"
     await call.message.edit_text(
-        "👥 کاربران (روی هر کاربر بزنید تا کامل مدیریتش کنید):",
+        heading,
         reply_markup=InlineKeyboardMarkup(inline_keyboard=kb_rows),
     )
     await call.answer()
 
 
-def user_detail_kb(tid: int, banned: bool):
-    return InlineKeyboardMarkup(
-        inline_keyboard=[
-            [
-                InlineKeyboardButton(text="➕ افزایش موجودی", callback_data=f"aub_add_{tid}"),
-                InlineKeyboardButton(text="➖ کاهش موجودی", callback_data=f"aub_sub_{tid}"),
-            ],
-            [InlineKeyboardButton(text="🖥 سرویس‌های این کاربر", callback_data=f"aus_{tid}")],
-            [
-                InlineKeyboardButton(
-                    text="✅ رفع مسدودیت" if banned else "🚫 مسدود کردن کاربر",
-                    callback_data=f"aubn_{tid}",
-                )
-            ],
-            [InlineKeyboardButton(text="🔙 بازگشت به لیست کاربران", callback_data="adm_users")],
-        ]
+@router.callback_query(F.data == "adm_users")
+async def adm_users(call: CallbackQuery, state: FSMContext):
+    if not is_admin(call.from_user.id):
+        return
+    await state.clear()
+    await render_admin_users(call, 0, "")
+
+
+@router.callback_query(F.data.startswith("adm_users_page_"))
+async def adm_users_page(call: CallbackQuery, state: FSMContext):
+    if not is_admin(call.from_user.id):
+        return
+    try:
+        page = int(call.data.rsplit("_", 1)[1])
+    except ValueError:
+        await call.answer("شماره صفحه نامعتبر است.", show_alert=True)
+        return
+    data = await state.get_data()
+    await render_admin_users(call, page, data.get("admin_users_query", ""))
+
+
+@router.callback_query(F.data == "adm_users_noop")
+async def adm_users_noop(call: CallbackQuery):
+    await call.answer()
+
+
+@router.callback_query(F.data == "adm_users_clear")
+async def adm_users_clear(call: CallbackQuery, state: FSMContext):
+    if not is_admin(call.from_user.id):
+        return
+    await state.update_data(admin_users_query="")
+    await render_admin_users(call, 0, "")
+
+
+@router.callback_query(F.data == "adm_users_search")
+async def adm_users_search_start(call: CallbackQuery, state: FSMContext):
+    if not is_admin(call.from_user.id):
+        return
+    await state.set_state(AdminUserSearch.waiting_query)
+    await call.message.answer("🔍 نام، نام کاربری یا شناسه عددی تلگرام کاربر را ارسال کنید.\nبرای لغو، «لغو» را بفرستید.")
+    await call.answer()
+
+
+@router.message(AdminUserSearch.waiting_query, F.text)
+async def adm_users_search_receive(message: Message, state: FSMContext):
+    if not is_admin(message.from_user.id):
+        await state.clear()
+        return
+    query = message.text.strip()
+    if len(query) < 2:
+        await message.answer("عبارت جستجو باید حداقل ۲ نویسه باشد.")
+        return
+    await state.update_data(admin_users_query=query)
+    await state.set_state(None)
+    class _MessageCall:
+        pass
+    # Render into a new message because this search originates from a text message.
+    data_query = query
+    where = "WHERE (COALESCE(u.username,'') LIKE ? OR COALESCE(u.full_name,'') LIKE ? OR CAST(u.telegram_id AS TEXT) LIKE ?)"
+    term = data_query.lstrip("@")
+    like = f"%{term}%"
+    async with aiosqlite.connect(DB_PATH) as db:
+        total = (await (await db.execute(f"SELECT COUNT(*) FROM users u {where}", (like, like, like))).fetchone())[0]
+        cur = await db.execute(
+            f"SELECT u.telegram_id,u.full_name,u.username,u.balance,u.is_banned,"
+            f"(SELECT COUNT(*) FROM servers s WHERE s.user_id=u.telegram_id) "
+            f"FROM users u {where} ORDER BY CASE WHEN COALESCE(u.balance,0)>0 OR EXISTS "
+            f"(SELECT 1 FROM servers sx WHERE sx.user_id=u.telegram_id) THEN 1 ELSE 0 END DESC, "
+            f"COALESCE(u.balance,0) DESC, 6 DESC, u.telegram_id DESC LIMIT 20",
+            (like, like, like),
+        )
+        users = await cur.fetchall()
+    pages = max(1, (total + 19) // 20)
+    kb_rows = []
+    for u in users:
+        tid, full_name, username, balance, banned, server_count = u
+        marks = ("🚫 " if banned else "") + ("💰 " if float(balance or 0)>0 else "") + ("🖥 " if server_count else "")
+        kb_rows.append([InlineKeyboardButton(text=f"{marks}{full_name or username or 'بدون‌نام'} | {tid} | {fmt_price(balance or 0)}"[:60], callback_data=f"adu_{tid}")])
+    if total > 20:
+        kb_rows.append([
+            InlineKeyboardButton(text="صفحه ۱", callback_data="adm_users_page_0"),
+            InlineKeyboardButton(text="بعدی ➡️", callback_data="adm_users_page_1"),
+        ])
+    kb_rows.append([InlineKeyboardButton(text="🔍 جستجوی جدید", callback_data="adm_users_search")])
+    kb_rows.append([InlineKeyboardButton(text="❌ پاک‌کردن جستجو", callback_data="adm_users_clear")])
+    kb_rows.append([InlineKeyboardButton(text="🔙 بازگشت", callback_data="adm_back")])
+    await message.answer(
+        f"👥 نتیجه جستجو: {total} نفر | صفحه 1 از {pages}\n🔎 {query}\n💰 دارای موجودی  🖥 دارای سرور",
+        reply_markup=InlineKeyboardMarkup(inline_keyboard=kb_rows),
     )
 
 
