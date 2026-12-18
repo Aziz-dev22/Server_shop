@@ -5293,10 +5293,10 @@ async def adm_users_search_receive(message: Message, state: FSMContext):
         total = (await (await db.execute(f"SELECT COUNT(*) FROM users u {where}", (like, like, like))).fetchone())[0]
         cur = await db.execute(
             f"SELECT u.telegram_id,u.full_name,u.username,u.balance,u.is_banned,"
-            f"(SELECT COUNT(*) FROM servers s WHERE s.user_id=u.telegram_id) "
+            f"(SELECT COUNT(*) FROM servers s WHERE s.user_id=u.telegram_id) AS server_count "
             f"FROM users u {where} ORDER BY CASE WHEN COALESCE(u.balance,0)>0 OR EXISTS "
             f"(SELECT 1 FROM servers sx WHERE sx.user_id=u.telegram_id) THEN 1 ELSE 0 END DESC, "
-            f"COALESCE(u.balance,0) DESC, 6 DESC, u.telegram_id DESC LIMIT 20",
+            f"COALESCE(u.balance,0) DESC, server_count DESC, u.telegram_id DESC LIMIT 20",
             (like, like, like),
         )
         users = await cur.fetchall()
