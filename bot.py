@@ -5751,22 +5751,36 @@ async def admin_server_expiry_menu(call: CallbackQuery, state: FSMContext):
         return
     async with aiosqlite.connect(DB_PATH) as db:
         row = await (await db.execute(
-            "SELECT name,expires_at,user_id FROM servers WHERE id=?", (sid,)
+            "SELECT name,expires_at,user_id,monthly_price,hetzner_id,provider_type FROM servers WHERE id=?", (sid,)
         )).fetchone()
-    if not row:
-        await call.answer("سرور پیدا نشد.", show_alert=True)
+        if not row:
+            await call.answer("سرور پیدا نشد.", show_alert=True)
+            return
+        name, expires_at, owner_id, monthly_price, remote_id, provider_type = row
+        if owner_id is None:
+            await call.answer("ابتدا برای سرور مالک تعیین کنید.", show_alert=True)
+            return
+        owner_is_admin = int(owner_id) in ADMIN_IDS
+        if not owner_is_admin and (monthly_price is None or float(monthly_price or 0) <= 0):
+            monthly_price = await resolve_external_hetzner_renewal_price(db, sid, remote_id, provider_type or "hetzner")
+    if not owner_is_admin and (monthly_price is None or float(monthly_price or 0) <= 0):
+        await call.answer("قیمت ماهانه این سرور مشخص نیست؛ تغییر مهلت انجام نشد.", show_alert=True)
         return
     await state.clear()
     await state.update_data(server_id=sid)
     await state.set_state(AdminServerExpiry.waiting_for_days)
-    current = row[1] or "ثبت نشده"
+    current = expires_at or "ثبت نشده"
+    price_line = "سرور متعلق به ادمین: بدون تغییر کیف پول" if owner_is_admin else (
+        f"قیمت روزانه: {fmt_price(float(monthly_price) / 30)}"
+    )
     await call.message.answer(
-        f"🗓 تنظیم رایگان مهلت سرور «{html.escape(row[0] or str(sid))}»\n"
-        f"مالک: {row[2] if row[2] is not None else 'بدون مالک'}\n"
-        f"مهلت فعلی: {current}\n\n"
-        "تعداد روز را با علامت بفرستید:\n"
-        "مثبت برای افزایش (مثلاً 7+) یا منفی برای کاهش (مثلاً 3-).\n"
-        "برای لغو /cancel را بفرستید. این تغییر کاملاً رایگان است."
+        f"🗓 تغییر مهلت سرور «{html.escape(name or str(sid))}»\n"
+        f"مالک: {owner_id}\nمهلت فعلی: {current}\n{price_line}\n\n"
+        "تعداد روز را دستی با علامت وارد کنید:\n"
+        "مثبت برای افزایش (مثلاً +12)؛ مبلغ معادل از کیف پول مشتری کسر می‌شود.\n"
+        "منفی برای کاهش (مثلاً -5)؛ مبلغ معادل به کیف پول مشتری برمی‌گردد.\n"
+        "اگر موجودی کافی نباشد، کیف پول می‌تواند منفی شود.\n"
+        "برای لغو /cancel را بفرستید."
     )
     await call.answer()
 
@@ -5778,7 +5792,6 @@ async def admin_server_expiry_apply(message: Message, state: FSMContext):
         return
     raw = str(message.text or "").strip().replace("روز", "").replace(" ", "")
     try:
-        # Accept both +7 / -3 and Persian digits.
         trans = str.maketrans("۰۱۲۳۴۵۶۷۸۹", "0123456789")
         raw = raw.translate(trans)
         if raw.endswith("+"):
@@ -5789,8 +5802,9 @@ async def admin_server_expiry_apply(message: Message, state: FSMContext):
         if days == 0 or abs(days) > 3650:
             raise ValueError()
     except (TypeError, ValueError):
-        await message.answer("❌ مقدار نامعتبر است. عدد روز را با علامت + یا - و حداکثر ۳۶۵۰ روز بفرستید؛ مثال: +7 یا -3.")
+        await message.answer("❌ مقدار نامعتبر است. تعداد روز را با علامت + یا - وارد کنید؛ مثال: +12 یا -5 (حداکثر ۳۶۵۰ روز).")
         return
+
     data = await state.get_data()
     sid = int(data.get("server_id") or 0)
     now = datetime.utcnow()
@@ -5798,7 +5812,7 @@ async def admin_server_expiry_apply(message: Message, state: FSMContext):
         async with aiosqlite.connect(DB_PATH) as db:
             await db.execute("BEGIN IMMEDIATE")
             row = await (await db.execute(
-                "SELECT user_id,name,expires_at,expired_powered_off_at,deletion_pending_reason,hetzner_id,provider_type "
+                "SELECT user_id,name,expires_at,expired_powered_off_at,deletion_pending_reason,hetzner_id,provider_type,monthly_price "
                 "FROM servers WHERE id=?", (sid,)
             )).fetchone()
             if not row:
@@ -5806,15 +5820,48 @@ async def admin_server_expiry_apply(message: Message, state: FSMContext):
                 await state.clear()
                 await message.answer("❌ سرور پیدا نشد.")
                 return
-            owner_id, name, old_expiry, expired_off, pending_reason, remote_id, provider_type = row
+            owner_id, name, old_expiry, expired_off, pending_reason, remote_id, provider_type, monthly_price = row
+            if owner_id is None:
+                await db.rollback()
+                await message.answer("❌ این سرور مالک ندارد؛ ابتدا مالک آن را تعیین کنید.")
+                return
+            owner_is_admin = int(owner_id) in ADMIN_IDS
+            if not owner_is_admin and (monthly_price is None or float(monthly_price or 0) <= 0):
+                await db.rollback()
+                await message.answer("❌ قیمت ماهانه سرور مشخص نیست؛ عملیات مالی انجام نشد.")
+                return
             try:
                 base = datetime.fromisoformat(old_expiry) if old_expiry else now
                 if base.tzinfo is not None:
                     base = base.astimezone(timezone.utc).replace(tzinfo=None)
             except Exception:
                 base = now
+            if days > 0 and base < now:
+                base = now
             new_expiry = base + timedelta(days=days)
-            new_iso = new_expiry.isoformat()
+            if days < 0 and new_expiry <= now:
+                await db.rollback()
+                await message.answer("❌ کاهش این تعداد روز، مهلت سرور را به گذشته می‌برد. تعداد روز کمتری وارد کنید.")
+                return
+
+            # مبلغ به‌صورت متناسب با قیمت ماهانه محاسبه می‌شود؛ افزایش = برداشت، کاهش = بازپرداخت.
+            unit_amount = 0.0 if owner_is_admin else round(float(monthly_price) * abs(days) / 30.0, 2)
+            wallet_delta = 0.0 if owner_is_admin else (-unit_amount if days > 0 else unit_amount)
+            balrow = await (await db.execute(
+                "SELECT balance FROM users WHERE telegram_id=?", (owner_id,)
+            )).fetchone()
+            if not balrow:
+                await db.rollback()
+                await message.answer("❌ حساب کیف پول مالک پیدا نشد؛ مهلت تغییر نکرد.")
+                return
+            balance_after = round(float(balrow[0] or 0) + wallet_delta, 2)
+            await db.execute("UPDATE users SET balance=? WHERE telegram_id=?", (balance_after, owner_id))
+            ref = f"admin-expiry-adjust:{sid}:{message.from_user.id}:{secrets.token_hex(8)}"
+            await db.execute(
+                "INSERT INTO wallet_transactions(user_id,amount_usd,kind,reference,created_at) VALUES(?,?,?,?,?)",
+                (owner_id, wallet_delta, "admin_expiry_increase" if days < 0 else "admin_expiry_decrease", ref, now.isoformat())
+            )
+
             clear_expiry_pending = bool(
                 days > 0 and new_expiry > now and pending_reason
                 and ("پایان مهلت" in str(pending_reason) or "پایان اعتبار" in str(pending_reason))
@@ -5823,31 +5870,37 @@ async def admin_server_expiry_apply(message: Message, state: FSMContext):
                 await db.execute(
                     "UPDATE servers SET expires_at=?,expiry_reminder_sent=0,deletion_pending_reason=NULL,"
                     "deletion_requested_at=NULL,deletion_notified=0,expired_powered_off_at=NULL WHERE id=?",
-                    (new_iso, sid)
+                    (new_expiry.isoformat(), sid)
                 )
             else:
                 await db.execute(
                     "UPDATE servers SET expires_at=?,expiry_reminder_sent=0 WHERE id=?",
-                    (new_iso, sid)
+                    (new_expiry.isoformat(), sid)
                 )
-            ref = f"admin-expiry-adjust:{sid}:{message.from_user.id}:{secrets.token_hex(8)}"
             await db.execute(
                 "INSERT INTO admin_wallet_actions(admin_actor,target_user_id,action,amount_usd,reference,details,created_at) "
                 "VALUES(?,?,?,?,?,?,?)",
-                (str(message.from_user.id), int(owner_id or 0), "server_expiry_adjustment", 0.0, ref,
-                 f"server_id={sid}; days={days:+d}; old={old_expiry or 'none'}; new={new_iso}", now.isoformat())
+                (str(message.from_user.id), int(owner_id), "server_expiry_adjustment", wallet_delta, ref,
+                 f"server_id={sid}; days={days:+d}; charge_or_refund_usd={wallet_delta:+.2f}; old={old_expiry or 'none'}; new={new_expiry.isoformat()}", now.isoformat())
             )
             await db.commit()
     except Exception:
-        logger.exception("Free server expiry adjustment failed for server %s", sid)
-        await message.answer("❌ تغییر مهلت ثبت نشد. لطفاً دوباره تلاش کنید.")
+        logger.exception("Admin server expiry adjustment failed for server %s", sid)
+        await message.answer("❌ تغییر مهلت یا ثبت تراکنش کیف پول ناموفق بود؛ هیچ تغییری ثبت نشد.")
         return
 
     await state.clear()
     action = "افزایش" if days > 0 else "کاهش"
+    if owner_is_admin:
+        wallet_text = "کیف پول تغییر نکرد (سرور متعلق به ادمین است)."
+    elif days > 0:
+        wallet_text = f"مبلغ کسرشده از کیف پول: {fmt_price(unit_amount)}"
+    else:
+        wallet_text = f"مبلغ برگشتی به کیف پول: {fmt_price(unit_amount)}"
     report = (
-        f"✅ مهلت سرور «{html.escape(name or str(sid))}» با موفقیت و به‌صورت رایگان {action} یافت.\n"
-        f"تغییر: {days:+d} روز\n"
+        f"✅ مهلت سرور «{html.escape(name or str(sid))}» {action} یافت.\n"
+        f"تغییر: {days:+d} روز\n{wallet_text}\n"
+        f"مانده کیف پول: {fmt_price(balance_after)}\n"
         f"مهلت قبلی: {old_expiry or 'ثبت نشده'}\n"
         f"مهلت جدید: {iran_time(new_expiry).strftime('%Y-%m-%d %H:%M')} (به وقت ایران)"
     )
@@ -5862,11 +5915,10 @@ async def admin_server_expiry_apply(message: Message, state: FSMContext):
             logger.exception("Expiry adjusted but power-on failed for server %s", sid)
             report += "\n⚠️ مهلت اصلاح شد اما روشن‌کردن خودکار ناموفق بود؛ وضعیت سرور را بررسی کنید."
     await message.answer(report)
-    if owner_id and owner_id != message.from_user.id:
-        try:
-            await message.bot.send_message(owner_id, "📢 تغییر مهلت توسط مدیریت:\n" + report)
-        except Exception:
-            logger.warning("Could not notify owner %s about expiry adjustment for server %s", owner_id, sid)
+    try:
+        await message.bot.send_message(owner_id, "📢 تغییر مهلت توسط مدیریت:\n" + report)
+    except Exception:
+        logger.warning("Could not notify owner %s about expiry adjustment of server %s", owner_id, sid)
 
 
 @router.callback_query(F.data.startswith("admsvrenew_"))
