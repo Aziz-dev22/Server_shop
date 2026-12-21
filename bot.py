@@ -2500,6 +2500,10 @@ class AdminServerOwner(StatesGroup):
     waiting_for_user_id = State()
 
 
+class AdminServerExpiry(StatesGroup):
+    waiting_for_days = State()
+
+
 class AdminOxapay(StatesGroup):
     waiting = State()
 
@@ -3973,6 +3977,7 @@ def server_actions_kb(server_id: int, back_callback: str = "my_servers_list", re
         [InlineKeyboardButton(text="🔑 تغییر پسورد", callback_data=f"sv_pass_{server_id}"), InlineKeyboardButton(text="🛠 نصب مجدد", callback_data=f"sv_rebuild_{server_id}")],
         [InlineKeyboardButton(text="🌐 تغییر IP / IPv6", callback_data=f"sv_ipchange_{server_id}"), InlineKeyboardButton(text="⏳ تمدید", callback_data=f"sv_renew_{server_id}")],
         *([[InlineKeyboardButton(text="🛠 تمدید مدیریتی (۱/۳/۷/۳۰ روز)", callback_data=f"admsvrenew_{server_id}")]] if back_callback == "adm_servers" else []),
+        *([[InlineKeyboardButton(text="🗓 تنظیم رایگان مهلت (+/- روز)", callback_data=f"admsvexpiry_{server_id}")]] if back_callback == "adm_servers" else []),
         [InlineKeyboardButton(text="📊 نمایش زمان و حجم", callback_data=f"svstats_{server_id}")],
         [delete_button],
         *([[InlineKeyboardButton(text="👤 تعیین / انتقال مالکیت", callback_data=f"admsvowner_{server_id}")]] if back_callback == "adm_servers" else []),
@@ -5732,6 +5737,136 @@ async def admin_show_server_details(call: CallbackQuery):
         text += f"\n⚠️ حذف در انتظار ادمین: {row[10]}"
     await call.message.edit_text(text, reply_markup=server_actions_kb(sid, "adm_servers"))
     await call.answer()
+
+
+@router.callback_query(F.data.startswith("admsvexpiry_"))
+async def admin_server_expiry_menu(call: CallbackQuery, state: FSMContext):
+    if not is_admin(call.from_user.id):
+        await call.answer("دسترسی غیرمجاز", show_alert=True)
+        return
+    try:
+        sid = int(call.data.rsplit("_", 1)[1])
+    except (TypeError, ValueError):
+        await call.answer("شناسه سرور نامعتبر است.", show_alert=True)
+        return
+    async with aiosqlite.connect(DB_PATH) as db:
+        row = await (await db.execute(
+            "SELECT name,expires_at,user_id FROM servers WHERE id=?", (sid,)
+        )).fetchone()
+    if not row:
+        await call.answer("سرور پیدا نشد.", show_alert=True)
+        return
+    await state.clear()
+    await state.update_data(server_id=sid)
+    await state.set_state(AdminServerExpiry.waiting_for_days)
+    current = row[1] or "ثبت نشده"
+    await call.message.answer(
+        f"🗓 تنظیم رایگان مهلت سرور «{html.escape(row[0] or str(sid))}»\\n"
+        f"مالک: {row[2] if row[2] is not None else 'بدون مالک'}\\n"
+        f"مهلت فعلی: {current}\\n\\n"
+        "تعداد روز را با علامت بفرستید:\\n"
+        "مثبت برای افزایش (مثلاً 7+) یا منفی برای کاهش (مثلاً 3-).\\n"
+        "برای لغو /cancel را بفرستید. این تغییر کاملاً رایگان است."
+    )
+    await call.answer()
+
+
+@router.message(AdminServerExpiry.waiting_for_days)
+async def admin_server_expiry_apply(message: Message, state: FSMContext):
+    if not is_admin(message.from_user.id):
+        await state.clear()
+        return
+    raw = str(message.text or "").strip().replace("روز", "").replace(" ", "")
+    try:
+        # Accept both +7 / -3 and Persian digits.
+        trans = str.maketrans("۰۱۲۳۴۵۶۷۸۹", "0123456789")
+        raw = raw.translate(trans)
+        if raw.endswith("+"):
+            raw = "+" + raw[:-1]
+        elif raw.endswith("-"):
+            raw = "-" + raw[:-1]
+        days = int(raw)
+        if days == 0 or abs(days) > 3650:
+            raise ValueError()
+    except (TypeError, ValueError):
+        await message.answer("❌ مقدار نامعتبر است. عدد روز را با علامت + یا - و حداکثر ۳۶۵۰ روز بفرستید؛ مثال: +7 یا -3.")
+        return
+    data = await state.get_data()
+    sid = int(data.get("server_id") or 0)
+    now = datetime.utcnow()
+    try:
+        async with aiosqlite.connect(DB_PATH) as db:
+            await db.execute("BEGIN IMMEDIATE")
+            row = await (await db.execute(
+                "SELECT user_id,name,expires_at,expired_powered_off_at,deletion_pending_reason,hetzner_id,provider_type "
+                "FROM servers WHERE id=?", (sid,)
+            )).fetchone()
+            if not row:
+                await db.rollback()
+                await state.clear()
+                await message.answer("❌ سرور پیدا نشد.")
+                return
+            owner_id, name, old_expiry, expired_off, pending_reason, remote_id, provider_type = row
+            try:
+                base = datetime.fromisoformat(old_expiry) if old_expiry else now
+                if base.tzinfo is not None:
+                    base = base.astimezone(timezone.utc).replace(tzinfo=None)
+            except Exception:
+                base = now
+            new_expiry = base + timedelta(days=days)
+            new_iso = new_expiry.isoformat()
+            clear_expiry_pending = bool(
+                days > 0 and new_expiry > now and pending_reason
+                and ("پایان مهلت" in str(pending_reason) or "پایان اعتبار" in str(pending_reason))
+            )
+            if clear_expiry_pending:
+                await db.execute(
+                    "UPDATE servers SET expires_at=?,expiry_reminder_sent=0,deletion_pending_reason=NULL,"
+                    "deletion_requested_at=NULL,deletion_notified=0,expired_powered_off_at=NULL WHERE id=?",
+                    (new_iso, sid)
+                )
+            else:
+                await db.execute(
+                    "UPDATE servers SET expires_at=?,expiry_reminder_sent=0 WHERE id=?",
+                    (new_iso, sid)
+                )
+            ref = f"admin-expiry-adjust:{sid}:{message.from_user.id}:{secrets.token_hex(8)}"
+            await db.execute(
+                "INSERT INTO admin_wallet_actions(admin_actor,target_user_id,action,amount_usd,reference,details,created_at) "
+                "VALUES(?,?,?,?,?,?,?)",
+                (str(message.from_user.id), int(owner_id or 0), "server_expiry_adjustment", 0.0, ref,
+                 f"server_id={sid}; days={days:+d}; old={old_expiry or 'none'}; new={new_iso}", now.isoformat())
+            )
+            await db.commit()
+    except Exception:
+        logger.exception("Free server expiry adjustment failed for server %s", sid)
+        await message.answer("❌ تغییر مهلت ثبت نشد. لطفاً دوباره تلاش کنید.")
+        return
+
+    await state.clear()
+    action = "افزایش" if days > 0 else "کاهش"
+    report = (
+        f"✅ مهلت سرور «{html.escape(name or str(sid))}» با موفقیت و به‌صورت رایگان {action} یافت.\\n"
+        f"تغییر: {days:+d} روز\\n"
+        f"مهلت قبلی: {old_expiry or 'ثبت نشده'}\\n"
+        f"مهلت جدید: {iran_time(new_expiry).strftime('%Y-%m-%d %H:%M')} (به وقت ایران)"
+    )
+    if clear_expiry_pending and expired_off and remote_id:
+        try:
+            async with aiosqlite.connect(DB_PATH) as db:
+                token = await get_token_for_server(db, sid, provider_type or "hetzner")
+            if token:
+                await make_provider_api(provider_type or "hetzner", token).power_action(remote_id, "poweron")
+                report += "\\nدرخواست روشن‌کردن مجدد سرور ارسال شد."
+        except Exception:
+            logger.exception("Expiry adjusted but power-on failed for server %s", sid)
+            report += "\\n⚠️ مهلت اصلاح شد اما روشن‌کردن خودکار ناموفق بود؛ وضعیت سرور را بررسی کنید."
+    await message.answer(report)
+    if owner_id and owner_id != message.from_user.id:
+        try:
+            await message.bot.send_message(owner_id, "📢 تغییر مهلت توسط مدیریت:\\n" + report)
+        except Exception:
+            logger.warning("Could not notify owner %s about expiry adjustment for server %s", owner_id, sid)
 
 
 @router.callback_query(F.data.startswith("admsvrenew_"))
