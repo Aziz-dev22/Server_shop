@@ -5761,11 +5761,11 @@ async def admin_server_expiry_menu(call: CallbackQuery, state: FSMContext):
     await state.set_state(AdminServerExpiry.waiting_for_days)
     current = row[1] or "ثبت نشده"
     await call.message.answer(
-        f"🗓 تنظیم رایگان مهلت سرور «{html.escape(row[0] or str(sid))}»\\n"
-        f"مالک: {row[2] if row[2] is not None else 'بدون مالک'}\\n"
-        f"مهلت فعلی: {current}\\n\\n"
-        "تعداد روز را با علامت بفرستید:\\n"
-        "مثبت برای افزایش (مثلاً 7+) یا منفی برای کاهش (مثلاً 3-).\\n"
+        f"🗓 تنظیم رایگان مهلت سرور «{html.escape(row[0] or str(sid))}»\n"
+        f"مالک: {row[2] if row[2] is not None else 'بدون مالک'}\n"
+        f"مهلت فعلی: {current}\n\n"
+        "تعداد روز را با علامت بفرستید:\n"
+        "مثبت برای افزایش (مثلاً 7+) یا منفی برای کاهش (مثلاً 3-).\n"
         "برای لغو /cancel را بفرستید. این تغییر کاملاً رایگان است."
     )
     await call.answer()
@@ -5846,9 +5846,9 @@ async def admin_server_expiry_apply(message: Message, state: FSMContext):
     await state.clear()
     action = "افزایش" if days > 0 else "کاهش"
     report = (
-        f"✅ مهلت سرور «{html.escape(name or str(sid))}» با موفقیت و به‌صورت رایگان {action} یافت.\\n"
-        f"تغییر: {days:+d} روز\\n"
-        f"مهلت قبلی: {old_expiry or 'ثبت نشده'}\\n"
+        f"✅ مهلت سرور «{html.escape(name or str(sid))}» با موفقیت و به‌صورت رایگان {action} یافت.\n"
+        f"تغییر: {days:+d} روز\n"
+        f"مهلت قبلی: {old_expiry or 'ثبت نشده'}\n"
         f"مهلت جدید: {iran_time(new_expiry).strftime('%Y-%m-%d %H:%M')} (به وقت ایران)"
     )
     if clear_expiry_pending and expired_off and remote_id:
@@ -5857,14 +5857,14 @@ async def admin_server_expiry_apply(message: Message, state: FSMContext):
                 token = await get_token_for_server(db, sid, provider_type or "hetzner")
             if token:
                 await make_provider_api(provider_type or "hetzner", token).power_action(remote_id, "poweron")
-                report += "\\nدرخواست روشن‌کردن مجدد سرور ارسال شد."
+                report += "\nدرخواست روشن‌کردن مجدد سرور ارسال شد."
         except Exception:
             logger.exception("Expiry adjusted but power-on failed for server %s", sid)
-            report += "\\n⚠️ مهلت اصلاح شد اما روشن‌کردن خودکار ناموفق بود؛ وضعیت سرور را بررسی کنید."
+            report += "\n⚠️ مهلت اصلاح شد اما روشن‌کردن خودکار ناموفق بود؛ وضعیت سرور را بررسی کنید."
     await message.answer(report)
     if owner_id and owner_id != message.from_user.id:
         try:
-            await message.bot.send_message(owner_id, "📢 تغییر مهلت توسط مدیریت:\\n" + report)
+            await message.bot.send_message(owner_id, "📢 تغییر مهلت توسط مدیریت:\n" + report)
         except Exception:
             logger.warning("Could not notify owner %s about expiry adjustment for server %s", owner_id, sid)
 
