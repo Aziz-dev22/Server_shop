@@ -5796,12 +5796,6 @@ async def admin_server_expiry_direction(call: CallbackQuery, state: FSMContext):
             await call.answer("ابتدا برای سرور مالک تعیین کنید.", show_alert=True)
             return
         owner_is_admin = int(owner_id) in ADMIN_IDS
-        if not owner_is_admin and (monthly_price is None or float(monthly_price or 0) <= 0):
-            monthly_price = await resolve_external_hetzner_renewal_price(db, sid, remote_id, provider_type or "hetzner")
-    if not owner_is_admin and (monthly_price is None or float(monthly_price or 0) <= 0):
-        await call.answer("قیمت ماهانه این سرور مشخص نیست؛ عملیات مالی قابل محاسبه نیست.", show_alert=True)
-        return
-
     verb = "افزایش" if direction == "up" else "کاهش"
     if owner_is_admin:
         kb = InlineKeyboardMarkup(inline_keyboard=[
@@ -5810,7 +5804,11 @@ async def admin_server_expiry_direction(call: CallbackQuery, state: FSMContext):
         ])
         note = "این سرور متعلق به ادمین است؛ تسویه کیف پول مشتری برای آن اعمال نمی‌شود."
     else:
-        wallet_text = "هزینه روزانه: " + fmt_price(float(monthly_price) / 30)
+        wallet_text = (
+            "هزینه روزانه: " + fmt_price(float(monthly_price) / 30)
+            if monthly_price is not None and float(monthly_price or 0) > 0
+            else "در صورت انتخاب تسویه، قیمت سرور بررسی می‌شود."
+        )
         if direction == "up":
             choices = [
                 [InlineKeyboardButton(text="💳 بله، از کیف پول کسر شود", callback_data=f"admsvexpopt_{sid}_up_yes")],
@@ -5852,8 +5850,15 @@ async def admin_server_expiry_wallet_option(call: CallbackQuery, state: FSMConte
         return
     async with aiosqlite.connect(DB_PATH) as db:
         row = await (await db.execute(
-            "SELECT name,user_id FROM servers WHERE id=?", (sid,)
+            "SELECT name,user_id,monthly_price,hetzner_id,provider_type FROM servers WHERE id=?", (sid,)
         )).fetchone()
+        if row and wallet_choice == "yes" and int(row[1]) not in ADMIN_IDS:
+            price = row[2]
+            if price is None or float(price or 0) <= 0:
+                price = await resolve_external_hetzner_renewal_price(db, sid, row[3], row[4] or "hetzner")
+            if price is None or float(price or 0) <= 0:
+                await call.answer("قیمت ماهانه سرور مشخص نیست؛ گزینه تسویه کیف پول قابل استفاده نیست.", show_alert=True)
+                return
     if not row:
         await call.answer("سرور پیدا نشد.", show_alert=True)
         return
