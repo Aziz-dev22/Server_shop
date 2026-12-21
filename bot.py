@@ -3977,7 +3977,7 @@ def server_actions_kb(server_id: int, back_callback: str = "my_servers_list", re
         [InlineKeyboardButton(text="🔑 تغییر پسورد", callback_data=f"sv_pass_{server_id}"), InlineKeyboardButton(text="🛠 نصب مجدد", callback_data=f"sv_rebuild_{server_id}")],
         [InlineKeyboardButton(text="🌐 تغییر IP / IPv6", callback_data=f"sv_ipchange_{server_id}"), InlineKeyboardButton(text="⏳ تمدید", callback_data=f"sv_renew_{server_id}")],
         *([[InlineKeyboardButton(text="🛠 تمدید مدیریتی (۱/۳/۷/۳۰ روز)", callback_data=f"admsvrenew_{server_id}")]] if back_callback == "adm_servers" else []),
-        *([[InlineKeyboardButton(text="🗓 تنظیم رایگان مهلت (+/- روز)", callback_data=f"admsvexpiry_{server_id}")]] if back_callback == "adm_servers" else []),
+        *([[InlineKeyboardButton(text="🗓 تغییر مهلت و تسویه کیف پول (+/- روز)", callback_data=f"admsvexpiry_{server_id}")]] if back_callback == "adm_servers" else []),
         [InlineKeyboardButton(text="📊 نمایش زمان و حجم", callback_data=f"svstats_{server_id}")],
         [delete_button],
         *([[InlineKeyboardButton(text="👤 تعیین / انتقال مالکیت", callback_data=f"admsvowner_{server_id}")]] if back_callback == "adm_servers" else []),
