@@ -5777,7 +5777,7 @@ async def admin_server_expiry_direction(call: CallbackQuery, state: FSMContext):
         await call.answer("دسترسی غیرمجاز", show_alert=True)
         return
     try:
-        _, _, sid_s, direction = call.data.split("_")
+        _, sid_s, direction = call.data.split("_")
         sid = int(sid_s)
         if direction not in ("up", "down"):
             raise ValueError()
@@ -5843,7 +5843,7 @@ async def admin_server_expiry_wallet_option(call: CallbackQuery, state: FSMConte
         await call.answer("دسترسی غیرمجاز", show_alert=True)
         return
     try:
-        _, _, sid_s, direction, wallet_choice = call.data.split("_")
+        _, sid_s, direction, wallet_choice = call.data.split("_")
         sid = int(sid_s)
         if direction not in ("up", "down") or wallet_choice not in ("yes", "no"):
             raise ValueError()
