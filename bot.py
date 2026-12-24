@@ -339,6 +339,7 @@ async def init_db():
             (datetime.utcnow().isoformat(),))
         # سازگاری با نصب‌های قبلی (اضافه کردن ستون‌های جدید در صورت نبود)
         await _safe_add_column(db, "servers", "display_name TEXT DEFAULT ''")
+        await _safe_add_column(db, "web_server_orders", "server_name TEXT DEFAULT ''")
         await _safe_add_column(db, "provider", "label TEXT")
         await _safe_add_column(db, "provider", "active INTEGER DEFAULT 0")
         await _safe_add_column(db, "plans", "markup_percent REAL DEFAULT 20")
@@ -3737,8 +3738,7 @@ async def buy_server_name_receive(message: Message, state: FSMContext):
         else:
             price = compute_price_generic(data["types_list"], data["server_type"], data["markup"])
     if price is None:
-        await call.message.answer("متاسفانه قیمت این پلن در حال حاضر در دسترس نیست.")
-        await call.answer()
+        await message.answer("متاسفانه قیمت این پلن در حال حاضر در دسترس نیست.")
         return
     await state.update_data(price=price)
     text = (
@@ -3799,7 +3799,7 @@ async def webpay_server_checkout(call: CallbackQuery, state: FSMContext):
     data=await state.get_data();base=os.getenv("PUBLIC_BASE_URL","").rstrip("/")
     if not base or not data.get("plan_id") or not data.get("image"):
         await call.answer("آدرس عمومی سایت یا اطلاعات سفارش تنظیم نشده است.",show_alert=True);return
-    params=urlencode({"provider":data.get("provider_type","hetzner"),"location":data.get("location",""),"plan_id":data.get("plan_id"),"image":data.get("image"),"ipv6":int(bool(data.get("ipv6_enabled",False)))})
+    params=urlencode({"provider":data.get("provider_type","hetzner"),"location":data.get("location",""),"plan_id":data.get("plan_id"),"image":data.get("image"),"ipv6":int(bool(data.get("ipv6_enabled",False))),"server_name":data.get("display_name","")})
     raw=secrets.token_urlsafe(24)
     async with aiosqlite.connect(DB_PATH) as db:
         await db.execute("INSERT INTO customer_web_tokens(token_hash,telegram_id,redirect_path,expires_at) VALUES(?,?,?,?)",(hashlib.sha256(raw.encode()).hexdigest(),call.from_user.id,"/servers/buy?"+params,(datetime.utcnow()+timedelta(minutes=15)).isoformat()))
@@ -3878,7 +3878,7 @@ async def _buy_confirm_impl(call: CallbackQuery, state: FSMContext):
         if not user or (not admin_free and user[3] < price):
             base=os.getenv("PUBLIC_BASE_URL","").rstrip("/")
             if base and data.get("plan_id") and data.get("image"):
-                params=urlencode({"provider":provider_type,"location":data.get("location",""),"plan_id":data.get("plan_id"),"image":data.get("image"),"ipv6":int(bool(data.get("ipv6_enabled",False)))})
+                params=urlencode({"provider":provider_type,"location":data.get("location",""),"plan_id":data.get("plan_id"),"image":data.get("image"),"ipv6":int(bool(data.get("ipv6_enabled",False))),"server_name":data.get("display_name","")})
                 raw=secrets.token_urlsafe(24); digest=hashlib.sha256(raw.encode()).hexdigest()
                 await db.execute("INSERT INTO customer_web_tokens(token_hash,telegram_id,redirect_path,expires_at) VALUES(?,?,?,?)",(digest,user_id,"/servers/buy?"+params,(datetime.utcnow()+timedelta(minutes=15)).isoformat()))
                 await db.commit()
@@ -6447,7 +6447,7 @@ async def complete_web_server_order(order_id: int, reference: str = ""):
     """Create a paid web server order exactly once and persist it without charging wallet twice."""
     async with aiosqlite.connect(DB_PATH) as db:
         await db.execute("BEGIN IMMEDIATE")
-        row=await (await db.execute("SELECT user_id,provider_type,location,plan_id,plan_title,server_type,image,price_usd,status,gateway_method,wallet_used_usd,gateway_due_usd,COALESCE(ipv6_enabled,0) FROM web_server_orders WHERE id=?",(order_id,))).fetchone()
+        row=await (await db.execute("SELECT user_id,provider_type,location,plan_id,plan_title,server_type,image,price_usd,status,gateway_method,wallet_used_usd,gateway_due_usd,COALESCE(ipv6_enabled,0),COALESCE(server_name,'') FROM web_server_orders WHERE id=?",(order_id,))).fetchone()
         if not row or row[8] != "pending_payment":
             await db.commit(); return None
         await db.execute("UPDATE web_server_orders SET status='creating',paid_at=? WHERE id=?",(datetime.utcnow().isoformat(),order_id))
@@ -6471,7 +6471,7 @@ async def complete_web_server_order(order_id: int, reference: str = ""):
         data={"location":location,"plan_title":plan_title}
         report_amount = 0.0 if user_id in ADMIN_IDS else float(wallet_used or 0) + float(gateway_due or 0)
         payment_label = "رایگان ویژه ادمین" if user_id in ADMIN_IDS else f"{gateway_method} + کیف پول ${float(wallet_used or 0):.2f}"
-        server_db_id=await _save_purchase(user_id,server,server_name,ip,root_password,image,data,float(price),expires,ptype,provider_id,charge_wallet=False,order_amount=0.0 if user_id in ADMIN_IDS else float(price),payment_method=payment_label,report_amount=report_amount)
+        server_db_id=await _save_purchase(user_id,server,server_name,ip,root_password,image,{**data,"display_name":row[13]},float(price),expires,ptype,provider_id,charge_wallet=False,order_amount=0.0 if user_id in ADMIN_IDS else float(price),payment_method=payment_label,report_amount=report_amount)
         async with aiosqlite.connect(DB_PATH) as db:
             await db.execute("UPDATE web_server_orders SET status='completed',server_db_id=? WHERE id=?",(server_db_id,order_id)); await db.commit()
         return server_db_id
