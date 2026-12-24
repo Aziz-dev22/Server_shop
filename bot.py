@@ -141,6 +141,7 @@ CREATE TABLE IF NOT EXISTS servers (
     user_id INTEGER,
     hetzner_id INTEGER,
     name TEXT,
+    display_name TEXT DEFAULT '',
     ip TEXT,
     location TEXT,
     plan_title TEXT,
@@ -337,6 +338,7 @@ async def init_db():
             ON CONFLICT(code) DO UPDATE SET applies_to='server_purchase,server_renewal',discount_type='percent',discount_value=7""",
             (datetime.utcnow().isoformat(),))
         # سازگاری با نصب‌های قبلی (اضافه کردن ستون‌های جدید در صورت نبود)
+        await _safe_add_column(db, "servers", "display_name TEXT DEFAULT ''")
         await _safe_add_column(db, "provider", "label TEXT")
         await _safe_add_column(db, "provider", "active INTEGER DEFAULT 0")
         await _safe_add_column(db, "plans", "markup_percent REAL DEFAULT 20")
@@ -2473,6 +2475,7 @@ class BuyFlow(StatesGroup):
     plan = State()
     image = State()
     confirm = State()
+    name = State()
 
 
 class ChargeWallet(StatesGroup):
@@ -2498,6 +2501,10 @@ class AdminUserBalance(StatesGroup):
 
 class AdminServerOwner(StatesGroup):
     waiting_for_user_id = State()
+
+
+class ServerRename(StatesGroup):
+    waiting_for_name = State()
 
 
 class AdminServerExpiry(StatesGroup):
@@ -3708,6 +3715,20 @@ async def back_buy_image(call: CallbackQuery, state: FSMContext):
 async def buy_image(call: CallbackQuery, state: FSMContext):
     image_id = call.data.replace("img_", "")
     await state.update_data(image=image_id, ipv6_enabled=False)
+    await state.set_state(BuyFlow.name)
+    await call.message.edit_text("✏️ نام دلخواه سرور را ارسال کنید (۱ تا ۴۰ نویسه). برای نام پیش‌فرض، - بفرستید.")
+    await call.answer()
+    return
+
+
+@router.message(BuyFlow.name, F.text)
+async def buy_server_name_receive(message: Message, state: FSMContext):
+    raw = (message.text or "").strip()
+    display_name = "" if raw == "-" else re.sub(r"[\\x00-\\x1f\\x7f]", "", raw).strip()
+    if raw != "-" and (not display_name or len(display_name) > 40):
+        await message.answer("نام سرور باید بین ۱ تا ۴۰ نویسه باشد. دوباره ارسال کنید:")
+        return
+    await state.update_data(display_name=display_name)
     data = await state.get_data()
     provider_type = data.get("provider_type", "hetzner")
     async with aiosqlite.connect(DB_PATH) as db:
@@ -3722,6 +3743,7 @@ async def buy_image(call: CallbackQuery, state: FSMContext):
     await state.update_data(price=price)
     text = (
         "🧾 خلاصه سفارش:\n\n"
+        f"نام نمایشی: {data.get('display_name') or 'پیش‌فرض'}\n"
         f"سرویس‌دهنده: {PROVIDER_LABELS.get(provider_type, provider_type)}\n"
         f"دیتاسنتر: {data['location']}\n"
         f"پلن: {data['plan_title']}\n"
@@ -3739,8 +3761,8 @@ async def buy_image(call: CallbackQuery, state: FSMContext):
     ])
     kb = InlineKeyboardMarkup(inline_keyboard=buy_rows)
     await state.set_state(BuyFlow.confirm)
-    await call.message.edit_text(text, reply_markup=kb)
-    await call.answer()
+    await message.answer(text, reply_markup=kb)
+    await state.set_state(BuyFlow.confirm)
 
 
 @router.callback_query(BuyFlow.confirm, F.data == "toggle_buy_ipv6")
@@ -3757,6 +3779,7 @@ async def toggle_buy_ipv6(call: CallbackQuery, state: FSMContext):
         f"سرویس‌دهنده: {PROVIDER_LABELS.get(data.get('provider_type', 'hetzner'), data.get('provider_type', 'hetzner'))}\n"
         f"دیتاسنتر: {data['location']}\n"
         f"پلن: {data['plan_title']}\n"
+        f"نام نمایشی: {data.get('display_name') or 'پیش‌فرض'}\n"
         f"قیمت ماهانه: {fmt_price(data.get('price', 0))}\n"
         f"IPv6: {'فعال' if enabled else 'غیرفعال'}\n\n"
         "آیا تایید می‌کنید؟"
@@ -3811,10 +3834,10 @@ async def _save_purchase(user_id, server, server_name, ip, root_password, os_ima
                 await db.rollback()
                 raise ValueError("موجودی کیف پول کافی نیست")
         await db.execute(
-            "INSERT INTO servers (user_id, hetzner_id, name, ip, location, plan_title, os_image, root_password, status, created_at, expires_at, monthly_price, provider_type, provider_id, is_admin_owned, is_protected) "
-            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            "INSERT INTO servers (user_id, hetzner_id, name, display_name, ip, location, plan_title, os_image, root_password, status, created_at, expires_at, monthly_price, provider_type, provider_id, is_admin_owned, is_protected) "
+            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (
-                user_id, server["id"], server_name, ip, data["location"], data["plan_title"],
+                user_id, server["id"], server_name, str(data.get("display_name") or ""), ip, data["location"], data["plan_title"],
                 os_image, root_password, "running", datetime.utcnow().isoformat(), expires_at, price, provider_type, provider_id, int(user_id in ADMIN_IDS), int(user_id in ADMIN_IDS),
             ),
         )
@@ -3978,6 +4001,7 @@ def server_actions_kb(server_id: int, back_callback: str = "my_servers_list", re
         [InlineKeyboardButton(text="🌐 تغییر IP / IPv6", callback_data=f"sv_ipchange_{server_id}"), InlineKeyboardButton(text="⏳ تمدید", callback_data=f"sv_renew_{server_id}")],
         *([[InlineKeyboardButton(text="🛠 تمدید مدیریتی (۱/۳/۷/۳۰ روز)", callback_data=f"admsvrenew_{server_id}")]] if back_callback == "adm_servers" else []),
         *([[InlineKeyboardButton(text="🗓 تغییر مهلت و تسویه کیف پول (+/- روز)", callback_data=f"admsvexpiry_{server_id}")]] if back_callback == "adm_servers" else []),
+        [InlineKeyboardButton(text="✏️ تغییر نام سرور", callback_data=f"svrename_{server_id}")],
         [InlineKeyboardButton(text="📊 نمایش زمان و حجم", callback_data=f"svstats_{server_id}")],
         [delete_button],
         *([[InlineKeyboardButton(text="👤 تعیین / انتقال مالکیت", callback_data=f"admsvowner_{server_id}")]] if back_callback == "adm_servers" else []),
@@ -4232,7 +4256,7 @@ async def telegram_shop_orders(message: Message):
 async def my_servers(message: Message):
     async with aiosqlite.connect(DB_PATH) as db:
         cur = await db.execute(
-             "SELECT s.id, s.name, s.ip, s.location, s.plan_title, s.status FROM servers s WHERE s.user_id=? "
+             "SELECT s.id, COALESCE(NULLIF(s.display_name,''),s.name), s.ip, s.location, s.plan_title, s.status FROM servers s WHERE s.user_id=? "
             "AND NOT EXISTS (SELECT 1 FROM servers d WHERE d.provider_type IS s.provider_type "
             "AND d.provider_id IS s.provider_id AND d.hetzner_id=s.hetzner_id AND d.user_id=s.user_id AND d.id<s.id) "
             "ORDER BY s.id DESC",
@@ -4253,7 +4277,7 @@ async def my_servers(message: Message):
 async def my_servers_list_callback(call: CallbackQuery):
     async with aiosqlite.connect(DB_PATH) as db:
         cur = await db.execute(
-            "SELECT s.id, s.name, s.ip FROM servers s WHERE s.user_id=? AND NOT EXISTS ("
+            "SELECT s.id, COALESCE(NULLIF(s.display_name,''),s.name), s.ip FROM servers s WHERE s.user_id=? AND NOT EXISTS ("
             "SELECT 1 FROM servers d WHERE d.provider_type IS s.provider_type AND d.provider_id IS s.provider_id "
             "AND d.hetzner_id=s.hetzner_id AND d.user_id=s.user_id AND d.id<s.id) ORDER BY s.id DESC",
             (call.from_user.id,),
@@ -4426,11 +4450,50 @@ async def server_ipv6_auto(call: CallbackQuery):
         await call.message.answer(f"❌ تخصیص IPv6 ناموفق بود: {str(exc)[:500]}")
 
 
+@router.callback_query(F.data.startswith("svrename_"))
+async def server_rename_start(call: CallbackQuery, state: FSMContext):
+    try:
+        sid = int(call.data.rsplit("_", 1)[1])
+    except (TypeError, ValueError):
+        await call.answer("شناسه سرور نامعتبر است.", show_alert=True)
+        return
+    async with aiosqlite.connect(DB_PATH) as db:
+        row = await (await db.execute("SELECT user_id,COALESCE(NULLIF(display_name,''),name) FROM servers WHERE id=?", (sid,))).fetchone()
+    if not row or (row[0] != call.from_user.id and not is_admin(call.from_user.id)):
+        await call.answer("سرور پیدا نشد یا دسترسی ندارید.", show_alert=True)
+        return
+    await state.update_data(rename_server_id=sid)
+    await state.set_state(ServerRename.waiting_for_name)
+    await call.message.answer(f"نام فعلی: {row[1] or 'پیش‌فرض'}\nنام جدید را ارسال کنید (حداکثر ۴۰ نویسه). برای بازگشت به نام فنی، - بفرستید.")
+    await call.answer()
+
+
+@router.message(ServerRename.waiting_for_name, F.text)
+async def server_rename_save(message: Message, state: FSMContext):
+    raw = (message.text or "").strip()
+    display_name = "" if raw == "-" else re.sub(r"[\\x00-\\x1f\\x7f]", "", raw).strip()
+    if raw != "-" and (not display_name or len(display_name) > 40):
+        await message.answer("نام باید بین ۱ تا ۴۰ نویسه باشد. دوباره ارسال کنید:")
+        return
+    data = await state.get_data()
+    sid = data.get("rename_server_id")
+    async with aiosqlite.connect(DB_PATH) as db:
+        owner = await (await db.execute("SELECT user_id FROM servers WHERE id=?", (sid,))).fetchone()
+        if not owner or (owner[0] != message.from_user.id and not is_admin(message.from_user.id)):
+            await state.clear()
+            await message.answer("سرور پیدا نشد یا دسترسی ندارید.")
+            return
+        await db.execute("UPDATE servers SET display_name=? WHERE id=?", (display_name, sid))
+        await db.commit()
+    await state.clear()
+    await message.answer("✅ نام نمایشی سرور ذخیره شد. از بخش «سرورهای من» آن را مشاهده کنید.")
+
+
 @router.callback_query(F.data.startswith("svshow_"))
 async def show_server_details(call: CallbackQuery):
     sid = int(call.data.rsplit("_", 1)[1])
     async with aiosqlite.connect(DB_PATH) as db:
-        cur = await db.execute("SELECT user_id, name, ip, location, plan_title, status, created_at, expires_at, traffic_in_bytes, traffic_out_bytes, traffic_included_bytes, traffic_synced_at, deletion_pending_reason, provider_type, COALESCE(is_admin_owned,0) FROM servers WHERE id=?", (sid,))
+        cur = await db.execute("SELECT user_id, COALESCE(NULLIF(display_name,''),name), ip, location, plan_title, status, created_at, expires_at, traffic_in_bytes, traffic_out_bytes, traffic_included_bytes, traffic_synced_at, deletion_pending_reason, provider_type, COALESCE(is_admin_owned,0) FROM servers WHERE id=?", (sid,))
         row = await cur.fetchone()
     if not row or (row[0] != call.from_user.id and not is_admin(call.from_user.id)):
         await call.answer("سرور پیدا نشد یا دسترسی ندارید.", show_alert=True)
