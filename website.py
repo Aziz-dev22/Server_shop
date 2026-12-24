@@ -455,6 +455,7 @@ async def web_server_buy(request: Request):
     customer=get_customer_session(request)
     if not customer:return RedirectResponse("/customer/login",status_code=303)
     provider=str(request.query_params.get("provider", "")); location=str(request.query_params.get("location", "")); plan_id=request.query_params.get("plan_id")
+    requested_server_name=str(request.query_params.get("server_name", ""))[:40]
     ipv6_requested = str(request.query_params.get("ipv6", "0")).lower() in ("1", "true", "yes", "on")
     async with aiosqlite.connect(DB_PATH) as db:
         enabled=await core.get_enabled_provider_types(db)
@@ -509,14 +510,14 @@ async def web_server_buy(request: Request):
     if oxa:methods+='<option value="oxapay">OxaPay</option><option value="mixed_oxapay">کیف پول + مابه‌التفاوت OxaPay</option>'
     if nowp:methods+='<option value="nowpayments">NOWPayments</option><option value="mixed_nowpayments">کیف پول + مابه‌التفاوت NOWPayments</option>'
     ipv6_option = f'<label class="check-row"><input type="checkbox" name="ipv6_enabled" value="1" {"checked" if ipv6_requested else ""}> فعال‌سازی IPv6 (اختیاری)</label>' if provider == "hetzner" else ""
-    body=f'<div class="card"><h1>تأیید سفارش سرور</h1><p>{esc(pl[1])} | {esc(location)} | ${price:.2f} در ماه</p><p>موجودی کیف پول: ${float(user[0] or 0):.2f}</p><form method="post" action="/servers/buy/checkout"><input type="hidden" name="provider" value="{esc(provider)}"><input type="hidden" name="location" value="{esc(location)}"><input type="hidden" name="plan_id" value="{plan_id}"><label>سیستم‌عامل</label><select name="image">{img_opts}</select>{ipv6_option}<label>کد تخفیف (اختیاری)</label><input name="coupon_code" maxlength="32" placeholder="مثلاً CLOUD20"><label>روش پرداخت</label><select name="payment_method">{methods}</select><button class="btn green">ثبت سفارش و پرداخت</button></form></div>'
+    body=f'<div class="card"><h1>تأیید سفارش سرور</h1><p>{esc(pl[1])} | {esc(location)} | ${price:.2f} در ماه</p><p>موجودی کیف پول: ${float(user[0] or 0):.2f}</p><form method="post" action="/servers/buy/checkout"><input type="hidden" name="provider" value="{esc(provider)}"><input type="hidden" name="location" value="{esc(location)}"><input type="hidden" name="plan_id" value="{plan_id}"><label>نام دلخواه سرور</label><input name="server_name" maxlength="40" value="{esc(requested_server_name)}" placeholder="مثلاً وب‌سرور اصلی"><label>سیستم‌عامل</label><select name="image">{img_opts}</select>{ipv6_option}<label>کد تخفیف (اختیاری)</label><input name="coupon_code" maxlength="32" placeholder="مثلاً CLOUD20"><label>روش پرداخت</label><select name="payment_method">{methods}</select><button class="btn green">ثبت سفارش و پرداخت</button></form></div>'
     return storefront_page("تأیید سرور",body,customer)
 
 @app.post("/servers/buy/checkout")
 async def web_server_checkout(request:Request):
     customer=get_customer_session(request)
     if not customer:return RedirectResponse("/customer/login",status_code=303)
-    form=await request.form();provider=str(form.get("provider",""));location=str(form.get("location",""));image=str(form.get("image",""));method=str(form.get("payment_method","wallet"));coupon_code=str(form.get("coupon_code",""))
+    form=await request.form();provider=str(form.get("provider",""));location=str(form.get("location",""));image=str(form.get("image",""));method=str(form.get("payment_method","wallet"));coupon_code=str(form.get("coupon_code",""));server_name=str(form.get("server_name","")).strip()[:40]
     ipv6_enabled = provider == "hetzner" and str(form.get("ipv6_enabled", "")).lower() in ("1", "on", "true", "yes")
     try:plan_id=int(form.get("plan_id",0))
     except:plan_id=0
@@ -574,7 +575,7 @@ async def web_server_checkout(request:Request):
             gateway_method=method
         due=max(0,round(payable-wallet_used,2))
         due_toman=int(round(due*rate)) if gateway_method=="zarinpal" else 0
-        cur=await db.execute("INSERT INTO web_server_orders(user_id,provider_type,location,plan_id,plan_title,server_type,image,price_usd,wallet_used_usd,gateway_method,gateway_due_usd,gateway_due_toman,status,created_at,ipv6_enabled) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",(customer["user_id"],provider,location,plan_id,plan[1],plan[2],image,float(price),wallet_used,gateway_method,due,due_toman,"pending_payment",datetime.utcnow().isoformat(),int(ipv6_enabled)))
+        cur=await db.execute("INSERT INTO web_server_orders(user_id,provider_type,location,plan_id,plan_title,server_type,image,price_usd,wallet_used_usd,gateway_method,gateway_due_usd,gateway_due_toman,status,created_at,ipv6_enabled,server_name) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",(customer["user_id"],provider,location,plan_id,plan[1],plan[2],image,float(price),wallet_used,gateway_method,due,due_toman,"pending_payment",datetime.utcnow().isoformat(),int(ipv6_enabled),server_name))
         oid=cur.lastrowid
         if coupon_id:
             await db.execute("UPDATE coupon_redemptions SET order_id=? WHERE order_type='server' AND order_id=?",(oid,coupon_temp))
