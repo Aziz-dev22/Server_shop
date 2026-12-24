@@ -5447,7 +5447,7 @@ async def adm_user_servers(call: CallbackQuery):
     tid = int(call.data.replace("aus_", ""))
     async with aiosqlite.connect(DB_PATH) as db:
         cur = await db.execute(
-            "SELECT id, name, ip, location, plan_title, status FROM servers WHERE user_id=? ORDER BY id DESC", (tid,)
+            "SELECT id, COALESCE(NULLIF(display_name,''),name), ip, location, plan_title, status FROM servers WHERE user_id=? ORDER BY id DESC", (tid,)
         )
         servers = await cur.fetchall()
     await call.message.edit_text(
