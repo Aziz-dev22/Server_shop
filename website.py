@@ -150,7 +150,7 @@ async def customer_account(request: Request):
     async with aiosqlite.connect(DB_PATH) as db:
         u=await (await db.execute("SELECT telegram_id,full_name,balance,email,email_verified FROM users WHERE telegram_id=?",(sess["user_id"],))).fetchone()
         orders=await (await db.execute("SELECT id,product_name,quantity,amount_usd,status,delivery_token_hash FROM product_orders WHERE user_id=? ORDER BY id DESC LIMIT 30",(sess["user_id"],))).fetchall()
-        servers=await (await db.execute("SELECT s.id,s.name,s.ip,s.plan_title,s.status,s.expires_at,s.root_password FROM servers s WHERE s.user_id=? "
+        servers=await (await db.execute("SELECT s.id,COALESCE(NULLIF(s.display_name,''),s.name),s.ip,s.plan_title,s.status,s.expires_at,s.root_password FROM servers s WHERE s.user_id=? "
             "AND NOT EXISTS (SELECT 1 FROM servers d WHERE d.provider_type IS s.provider_type AND d.provider_id IS s.provider_id "
             "AND d.hetzner_id=s.hetzner_id AND d.user_id=s.user_id AND d.id<s.id) ORDER BY s.id DESC LIMIT 30",(sess["user_id"],))).fetchall()
         server_orders=await (await db.execute("SELECT id,plan_title,location,price_usd,status,created_at,server_db_id FROM web_server_orders WHERE user_id=? ORDER BY id DESC LIMIT 30",(sess["user_id"],))).fetchall()
