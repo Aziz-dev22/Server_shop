@@ -3725,7 +3725,7 @@ async def buy_image(call: CallbackQuery, state: FSMContext):
 @router.message(BuyFlow.name, F.text)
 async def buy_server_name_receive(message: Message, state: FSMContext):
     raw = (message.text or "").strip()
-    display_name = "" if raw == "-" else re.sub(r"[\\x00-\\x1f\\x7f]", "", raw).strip()
+    display_name = "" if raw == "-" else re.sub(r"[\x00-\x1f\x7f]", "", raw).strip()
     if raw != "-" and (not display_name or len(display_name) > 40):
         await message.answer("نام سرور باید بین ۱ تا ۴۰ نویسه باشد. دوباره ارسال کنید:")
         return
@@ -6453,7 +6453,7 @@ async def complete_web_server_order(order_id: int, reference: str = ""):
         await db.execute("UPDATE web_server_orders SET status='creating',paid_at=? WHERE id=?",(datetime.utcnow().isoformat(),order_id))
         await finalize_coupon_redemption(db, "server", order_id, True)
         await db.commit()
-    user_id,ptype,location,plan_id,plan_title,server_type,image,price,_,gateway_method,wallet_used,gateway_due,ipv6_enabled=row
+    user_id,ptype,location,plan_id,plan_title,server_type,image,price,_,gateway_method,wallet_used,gateway_due,ipv6_enabled,display_name=row
     server_name=f"srv-{user_id}-{secrets.token_hex(3)}"; order_ref=secrets.token_hex(8); provider_id=None
     try:
         async with aiosqlite.connect(DB_PATH) as db:
