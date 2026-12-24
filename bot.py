@@ -5162,6 +5162,16 @@ class AdminUserSearch(StatesGroup):
     waiting_query = State()
 
 
+def user_detail_kb(telegram_id: int, is_banned: bool = False):
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="🖥 مشاهده سرورها", callback_data=f"aus_{telegram_id}")],
+        [InlineKeyboardButton(text="💰 افزایش موجودی", callback_data=f"aub_add_{telegram_id}"),
+         InlineKeyboardButton(text="➖ کاهش موجودی", callback_data=f"aub_sub_{telegram_id}")],
+        [InlineKeyboardButton(text=("🔓 رفع مسدودی" if is_banned else "🚫 مسدودکردن کاربر"), callback_data=f"aubn_{telegram_id}")],
+        [InlineKeyboardButton(text="🔙 بازگشت به کاربران", callback_data="adm_users")],
+    ])
+
+
 async def render_admin_users(call: CallbackQuery, page: int = 0, query: str = ""):
     if not is_admin(call.from_user.id):
         return
